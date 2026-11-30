@@ -520,12 +520,12 @@ jobs:
           # allowed to lag a publish by MINUTES — measured at up to eight
           # minutes for 3.0.5. Failing inside a shorter window would fail
           # builds whose publish was perfectly fine.
-          for attempt in $(seq 1 15); do
+          for attempt in $(seq 1 24); do
             if version_published "${VERSION}"; then
-              echo "::notice::Version ${VERSION} is on the registry (attempt ${attempt}/15)."
+              echo "::notice::Version ${VERSION} is on the registry (attempt ${attempt}/24)."
               break
             fi
-            echo "::notice::The registry has not served version ${VERSION} yet (attempt ${attempt}/15); the read path is behind. Retrying in 20s."
+            echo "::notice::The registry has not served version ${VERSION} yet (attempt ${attempt}/24); the read path is behind. Retrying in 20s."
             sleep 20
           done
           version_published "${VERSION}" \
