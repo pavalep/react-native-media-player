@@ -1,5 +1,6 @@
-# Add project-specific ProGuard rules for consumers of this library.
-# Anything in this file is appended to the consumer app's proguard config
-# when the consumer enables minification.
-#
-# Phase 0c — no rules yet. Will be populated in Phase 28 (AAR build finalize).
+# Consumer ProGuard/R8 rules for @simba-dev/react-native-media-player
+# Prevents R8 from stripping or renaming libmpv JNI callbacks, Fabric
+# <SimbaVideo> ViewManager / Surface classes, MediaPlaybackService, or PiP.
+-keep class com.simba.player.** { *; }
+-keep class com.facebook.react.viewmanagers.SimbaVideoViewManagerDelegate { *; }
+-keep class com.facebook.react.viewmanagers.SimbaVideoViewManagerInterface { *; }

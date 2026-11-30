@@ -313,7 +313,9 @@ class MediaPlaybackService : Service() {
     private lateinit var notificationArtwork: NotificationArtwork
     private var currentPosition: Long = 0L
     private var currentDuration: Long = 0L
+    private var lastMetadataDurationMs: Long = -1L
     private var isCurrentlyPlaying: Boolean = true
+    private var isInForeground: Boolean = false
 
     // ── Position ticker (V20 Phase C) ──────────────────────────────────────
 
@@ -363,9 +365,16 @@ class MediaPlaybackService : Service() {
                 return
             }
             val paused = engineFlag("pause")
+            val wasPlaying = isCurrentlyPlaying
             isCurrentlyPlaying = !paused
             publishPlaybackState(playing = !paused)
-            notificationManager.notify(NOTIFICATION_ID, buildNotification())
+            if (paused && wasPlaying) {
+                detachForegroundForSwipeDismiss()
+            } else if (!paused && !isInForeground) {
+                ensureForeground()
+            } else {
+                notificationManager.notify(NOTIFICATION_ID, buildNotification())
+            }
             tickerHandler.postDelayed(this, TICK_INTERVAL_MS)
         }
     }
@@ -435,19 +444,19 @@ class MediaPlaybackService : Service() {
             override fun onPlay() = command("onPlay") {
                 MPVLib.nativePlay(ptr())
                 publishPlaybackState(playing = true)
+                ensureForeground()
                 startTicker()
             }
 
             override fun onPause() = command("onPause") {
                 MPVLib.nativePause(ptr())
                 publishPlaybackState(playing = false)
+                detachForegroundForSwipeDismiss()
                 stopTicker("paused")
             }
 
             override fun onStop() = command("onStop") {
-                MPVLib.nativeStop(ptr())
-                publishPlaybackState(playing = false, state = PlaybackStateCompat.STATE_STOPPED)
-                stopTicker("stopped")
+                handleStop()
             }
 
             override fun onSkipToNext() = command("onSkipToNext") {
@@ -570,6 +579,7 @@ class MediaPlaybackService : Service() {
     ) {
         val session = mediaSession ?: return
         val positionMs = enginePropertyMs("time-pos")
+        val playbackSpeed = if (playing) 1.0f else 0.0f
         val builder = PlaybackStateCompat.Builder()
             .setActions(
                 PlaybackStateCompat.ACTION_PLAY or
@@ -582,31 +592,67 @@ class MediaPlaybackService : Service() {
                     // genuinely seekable rather than a decoration.
                     PlaybackStateCompat.ACTION_SEEK_TO,
             )
-            .setState(state, positionMs, 1.0f)
+            .setState(state, positionMs, playbackSpeed)
         session.setPlaybackState(builder.build())
 
         // Keep the notification's own cache in step so its progress bar
         // and play/pause glyph reflect reality rather than optimism.
         currentPosition = positionMs
-        currentDuration = enginePropertyMs("duration")
+        val liveDuration = enginePropertyMs("duration")
+        if (liveDuration > 0L) {
+            currentDuration = liveDuration
+        }
         isCurrentlyPlaying = playing
+
+        // Publish METADATA_KEY_DURATION as soon as libmpv learns the real
+        // duration (often 0 during initial HTTP open in handleStart).
+        if (currentDuration > 0L && currentDuration != lastMetadataDurationMs) {
+            publishCurrentMetadata()
+        }
     }
 
-    private fun applyMetadata(
-        title: String,
-        artist: String,
-        album: String,
-        artworkPath: String,
-        mediaUri: String,
-        displaySubtitle: String,
-    ) {
-        if (title.isNotBlank()) currentTitle = title
-        currentArtist = artist
-        currentAlbum = album
-        setArtworkPath(artworkPath)
+    private fun ensureForeground() {
+        if (isInForeground) {
+            notificationManager.notify(NOTIFICATION_ID, buildNotification())
+            return
+        }
+        try {
+            startForeground(NOTIFICATION_ID, buildNotification())
+            isInForeground = true
+        } catch (e: Exception) {
+            Log.w(
+                TAG,
+                "startForeground not allowed in current state; falling back to notify: ${e.message}",
+            )
+            isInForeground = false
+            notificationManager.notify(NOTIFICATION_ID, buildNotification())
+        }
+    }
 
+    /**
+     * Detaches the foreground service lock when paused so Android allows the
+     * user to swipe away the MediaStyle notification (standard in Spotify,
+     * YouTube Music, and VLC). Swiping triggers `setDeleteIntent(ACTION_STOP)`.
+     */
+    private fun detachForegroundForSwipeDismiss() {
+        if (isInForeground) {
+            try {
+                stopForeground(STOP_FOREGROUND_DETACH)
+            } catch (e: Exception) {
+                Log.w(TAG, "stopForeground(DETACH) failed: ${e.message}")
+            }
+            isInForeground = false
+        }
+        notificationManager.notify(NOTIFICATION_ID, buildNotification())
+    }
+
+    private fun publishCurrentMetadata(mediaUri: String = "", displaySubtitle: String = "") {
         val session = mediaSession ?: return
-        val durationMs = enginePropertyMs("duration")
+        val durationMs = if (currentDuration > 0L) currentDuration else enginePropertyMs("duration")
+        if (durationMs > 0L) {
+            currentDuration = durationMs
+        }
+        lastMetadataDurationMs = durationMs
         val builder = MediaMetadataCompat.Builder()
             .putString(MediaMetadataCompat.METADATA_KEY_TITLE, currentTitle)
             .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, currentTitle)
@@ -624,6 +670,22 @@ class MediaPlaybackService : Service() {
         }
         if (durationMs > 0L) builder.putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durationMs)
         session.setMetadata(builder.build())
+    }
+
+    private fun applyMetadata(
+        title: String,
+        artist: String,
+        album: String,
+        artworkPath: String,
+        mediaUri: String,
+        displaySubtitle: String,
+    ) {
+        if (title.isNotBlank()) currentTitle = title
+        currentArtist = artist
+        currentAlbum = album
+        setArtworkPath(artworkPath)
+        lastMetadataDurationMs = -1L
+        publishCurrentMetadata(mediaUri, displaySubtitle)
         notificationManager.notify(NOTIFICATION_ID, buildNotification())
     }
 
@@ -638,24 +700,12 @@ class MediaPlaybackService : Service() {
         currentPosition = extras?.getLong(EXTRA_POSITION_MS, 0L) ?: 0L
         currentDuration = extras?.getLong(EXTRA_DURATION_MS, 0L) ?: 0L
         isCurrentlyPlaying = extras?.getBoolean(EXTRA_IS_PLAYING, true) ?: true
-        val alreadyRunning = isRunning
         isRunning = true
         applyMetadata(currentTitle, currentArtist, currentAlbum, currentArtworkPath, "", "")
-        if (alreadyRunning) {
-            notificationManager.notify(NOTIFICATION_ID, buildNotification())
+        if (isCurrentlyPlaying) {
+            ensureForeground()
         } else {
-            try {
-                startForeground(NOTIFICATION_ID, buildNotification())
-            } catch (e: Exception) {
-                // Android 12+ throws ForegroundServiceStartNotAllowedException when
-                // startForeground() is called while the app is backgrounded.
-                Log.w(
-                    TAG,
-                    "startForeground not allowed in current state; falling back to notify: ${e.message}",
-                )
-                isRunning = false
-                notificationManager.notify(NOTIFICATION_ID, buildNotification())
-            }
+            detachForegroundForSwipeDismiss()
         }
         // Phase C: the engine has already been handed the file by the
         // caller before this intent was built, so the ticker starts
@@ -676,7 +726,11 @@ class MediaPlaybackService : Service() {
         extras.getLong(EXTRA_POSITION_MS, -1L).let { if (it >= 0L) currentPosition = it }
         extras.getLong(EXTRA_DURATION_MS, -1L).let { if (it >= 0L) currentDuration = it }
         extras.getBoolean(EXTRA_IS_PLAYING, isCurrentlyPlaying)?.also { isCurrentlyPlaying = it }
-        notificationManager.notify(NOTIFICATION_ID, buildNotification())
+        if (isCurrentlyPlaying) {
+            ensureForeground()
+        } else {
+            detachForegroundForSwipeDismiss()
+        }
         Log.d(TAG, "Media playback updated: position=$currentPosition playing=$isCurrentlyPlaying")
     }
 
@@ -686,6 +740,7 @@ class MediaPlaybackService : Service() {
             if (ptr() != 0L) MPVLib.nativeStop(ptr())
         }
         publishPlaybackState(playing = false, state = PlaybackStateCompat.STATE_STOPPED)
+        isInForeground = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
