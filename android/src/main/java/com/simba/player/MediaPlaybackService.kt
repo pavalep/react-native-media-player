@@ -416,6 +416,24 @@ class MediaPlaybackService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    /**
+     * Android Media best practice:
+     * - When the user swipes the app away from Recents while PAUSED, stop the
+     *   service and remove the notification immediately so no zombie paused
+     *   notification lingers.
+     * - While actively PLAYING audio, keep foreground playback running so
+     *   background listening continues uninterrupted.
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (!isCurrentlyPlaying) {
+            Log.i(TAG, "Task removed while paused — stopping service and removing notification")
+            handleStop()
+        } else {
+            Log.i(TAG, "Task removed while playing — keeping background audio playback alive")
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         // Media3 puts player + session release in the *service's*
         // onDestroy. Doing it in an Activity's is what tied the session's
