@@ -411,26 +411,21 @@ class MediaPlaybackService : Service() {
             ACTION_STOP -> handleStop()
             else -> handleStart(intent)
         }
-        return START_REDELIVER_INTENT
+        return START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     /**
-     * Android Media best practice:
-     * - When the user swipes the app away from Recents while PAUSED, stop the
-     *   service and remove the notification immediately so no zombie paused
-     *   notification lingers.
-     * - While actively PLAYING audio, keep foreground playback running so
-     *   background listening continues uninterrupted.
+     * When the user explicitly swipes the app away from Recents, always stop
+     * libmpv playback, release the MediaSession, and remove the notification
+     * immediately so neither ghost audio nor a lingering media card remains.
+     * (Normal Home-button backgrounding does NOT trigger `onTaskRemoved`, so
+     * background audio playback continues uninterrupted while minimized.)
      */
     override fun onTaskRemoved(rootIntent: Intent?) {
-        if (!isCurrentlyPlaying) {
-            Log.i(TAG, "Task removed while paused — stopping service and removing notification")
-            handleStop()
-        } else {
-            Log.i(TAG, "Task removed while playing — keeping background audio playback alive")
-        }
+        Log.i(TAG, "Task removed — stopping playback, releasing session, and removing notification")
+        handleStop()
         super.onTaskRemoved(rootIntent)
     }
 
@@ -754,12 +749,15 @@ class MediaPlaybackService : Service() {
 
     private fun handleStop() {
         stopTicker("stop command")
+        isCurrentlyPlaying = false
         command("notification-stop") {
             if (ptr() != 0L) MPVLib.nativeStop(ptr())
         }
         publishPlaybackState(playing = false, state = PlaybackStateCompat.STATE_STOPPED)
+        releaseMediaSession()
         isInForeground = false
         stopForeground(STOP_FOREGROUND_REMOVE)
+        notificationManager.cancel(NOTIFICATION_ID)
         stopSelf()
     }
 
