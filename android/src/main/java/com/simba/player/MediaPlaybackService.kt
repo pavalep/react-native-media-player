@@ -19,6 +19,8 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.simba.player.mpv.MPVLib
 import com.simba.player.mpv.MpvBridgeModule
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * V20 Phase B: the foreground service that owns playback.
@@ -340,43 +342,127 @@ class MediaPlaybackService : Service() {
      * [isCurrentlyPlaying], so a track that ends underneath us (EOF) is
      * noticed instead of being reported as playing forever.
      */
+    private data class EngineSnapshot(
+        val hasHandle: Boolean,
+        val idle: Boolean,
+        val paused: Boolean,
+        val positionMs: Long,
+        val durationMs: Long,
+    )
+
     private val tickerHandler = Handler(Looper.getMainLooper())
     private var tickerRunning = false
+    private val tickerProbeInFlight = AtomicBoolean(false)
+
+    /**
+     * Dedicated single-thread executor for all synchronous `libmpv` JNI calls
+     * made by this service (`mpv_get_property`, `nativePlay`, `nativePause`,
+     * `nativeStop`, `nativeSeek`, playlist skip).
+     *
+     * `mpv_get_property` blocks on `pthread_cond_wait` whenever `libmpv` is
+     * opening or buffering a slow network stream. Running it on the Android
+     * main looper triggers an ANR (>5 s blocked main thread). All JNI probes
+     * now execute here and post lightweight snapshot updates back to the main
+     * looper for `MediaSessionCompat` and `NotificationManager`.
+     */
+    private val engineExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "simba-service-engine").apply { isDaemon = true }
+    }
 
     private val positionTicker = object : Runnable {
         override fun run() {
             if (!tickerRunning) return
-            if (ptr() == 0L) {
-                // Engine torn down under us. Stop instead of spinning at
-                // 1Hz against a dead handle for as long as the service lives.
-                Log.w(TAG, "position ticker stopping: no engine handle")
-                tickerRunning = false
+            if (!tickerProbeInFlight.compareAndSet(false, true)) {
+                // Previous JNI probe is still waiting on libmpv (e.g. slow HTTP open).
+                // Skip this tick rather than queuing redundant probes, and check again next second.
+                tickerHandler.postDelayed(this, TICK_INTERVAL_MS)
                 return
             }
-            val idle = engineFlag("idle-active")
-            if (idle) {
-                // Nothing is loaded or the file reached its end. Publishing
-                // PLAYING here is how "the notification says it is playing
-                // and nothing is audible" happens.
-                Log.i(TAG, "position ticker: engine idle, publishing stopped state")
-                tickerRunning = false
-                publishPlaybackState(playing = false, state = PlaybackStateCompat.STATE_STOPPED)
-                notificationManager.notify(NOTIFICATION_ID, buildNotification())
-                return
+            try {
+                engineExecutor.execute {
+                    val snapshot = try {
+                        if (ptr() == 0L) {
+                            EngineSnapshot(
+                                hasHandle = false,
+                                idle = true,
+                                paused = true,
+                                positionMs = currentPosition,
+                                durationMs = currentDuration,
+                            )
+                        } else {
+                            val idle = engineFlag("idle-active")
+                            val paused = if (idle) true else engineFlag("pause")
+                            val pos = if (idle) currentPosition else enginePropertyMs("time-pos")
+                            val dur = if (idle) currentDuration else enginePropertyMs("duration")
+                            EngineSnapshot(
+                                hasHandle = true,
+                                idle = idle,
+                                paused = paused,
+                                positionMs = pos,
+                                durationMs = dur,
+                            )
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "position ticker probe failed: ${e.message}")
+                        null
+                    } finally {
+                        tickerProbeInFlight.set(false)
+                    }
+
+                    tickerHandler.post {
+                        applyTickerSnapshot(snapshot)
+                    }
+                }
+            } catch (e: Exception) {
+                tickerProbeInFlight.set(false)
+                Log.w(TAG, "position ticker dispatch failed: ${e.message}")
             }
-            val paused = engineFlag("pause")
-            val wasPlaying = isCurrentlyPlaying
-            isCurrentlyPlaying = !paused
-            publishPlaybackState(playing = !paused)
-            if (paused && wasPlaying) {
-                detachForegroundForSwipeDismiss()
-            } else if (!paused && !isInForeground) {
-                ensureForeground()
-            } else {
-                notificationManager.notify(NOTIFICATION_ID, buildNotification())
-            }
-            tickerHandler.postDelayed(this, TICK_INTERVAL_MS)
         }
+    }
+
+    private fun applyTickerSnapshot(snapshot: EngineSnapshot?) {
+        if (!tickerRunning) return
+        if (snapshot == null) {
+            tickerHandler.postDelayed(positionTicker, TICK_INTERVAL_MS)
+            return
+        }
+        if (!snapshot.hasHandle) {
+            // Engine torn down under us. Stop instead of spinning at
+            // 1Hz against a dead handle for as long as the service lives.
+            Log.w(TAG, "position ticker stopping: no engine handle")
+            tickerRunning = false
+            return
+        }
+        if (snapshot.idle) {
+            // Nothing is loaded or the file reached its end. Publishing
+            // PLAYING here is how "the notification says it is playing
+            // and nothing is audible" happens.
+            Log.i(TAG, "position ticker: engine idle, publishing stopped state")
+            tickerRunning = false
+            publishPlaybackState(
+                playing = false,
+                state = PlaybackStateCompat.STATE_STOPPED,
+                positionMsOverride = snapshot.positionMs,
+                durationMsOverride = snapshot.durationMs,
+            )
+            notificationManager.notify(NOTIFICATION_ID, buildNotification())
+            return
+        }
+        val wasPlaying = isCurrentlyPlaying
+        isCurrentlyPlaying = !snapshot.paused
+        publishPlaybackState(
+            playing = !snapshot.paused,
+            positionMsOverride = snapshot.positionMs,
+            durationMsOverride = snapshot.durationMs,
+        )
+        if (snapshot.paused && wasPlaying) {
+            detachForegroundForSwipeDismiss()
+        } else if (!snapshot.paused && !isInForeground) {
+            ensureForeground()
+        } else {
+            notificationManager.notify(NOTIFICATION_ID, buildNotification())
+        }
+        tickerHandler.postDelayed(positionTicker, TICK_INTERVAL_MS)
     }
 
     private fun startTicker() {
@@ -434,6 +520,7 @@ class MediaPlaybackService : Service() {
         // onDestroy. Doing it in an Activity's is what tied the session's
         // lifetime to a window.
         stopTicker("service destroyed")
+        engineExecutor.shutdown()
         if (::notificationArtwork.isInitialized) notificationArtwork.release()
         releaseMediaSession()
         isRunning = false
@@ -454,40 +541,46 @@ class MediaPlaybackService : Service() {
      */
     private fun createMediaSession() {
         val callback = object : MediaSessionCompat.Callback() {
-            override fun onPlay() = command("onPlay") {
-                MPVLib.nativePlay(ptr())
+            override fun onPlay() {
+                commandAsync("onPlay") { handle -> MPVLib.nativePlay(handle) }
                 publishPlaybackState(playing = true)
                 ensureForeground()
                 startTicker()
             }
 
-            override fun onPause() = command("onPause") {
-                MPVLib.nativePause(ptr())
+            override fun onPause() {
+                commandAsync("onPause") { handle -> MPVLib.nativePause(handle) }
                 publishPlaybackState(playing = false)
                 detachForegroundForSwipeDismiss()
                 stopTicker("paused")
             }
 
-            override fun onStop() = command("onStop") {
+            override fun onStop() {
                 handleStop()
             }
 
-            override fun onSkipToNext() = command("onSkipToNext") {
+            override fun onSkipToNext() {
                 MpvBridgeModule.emitMediaSessionAction("next")
-                MPVLib.nativePlaylistNext(ptr())
+                commandAsync("onSkipToNext") { handle -> MPVLib.nativePlaylistNext(handle) }
                 publishPlaybackState(playing = true)
                 startTicker()
             }
 
-            override fun onSkipToPrevious() = command("onSkipToPrevious") {
+            override fun onSkipToPrevious() {
                 MpvBridgeModule.emitMediaSessionAction("previous")
-                MPVLib.nativePlaylistPrev(ptr())
+                commandAsync("onSkipToPrevious") { handle -> MPVLib.nativePlaylistPrev(handle) }
                 publishPlaybackState(playing = true)
                 startTicker()
             }
 
-            override fun onSeekTo(pos: Long) = command("onSeekTo($pos)") {
-                if (pos >= 0L) MPVLib.nativeSeek(ptr(), pos.toDouble() / 1000.0)
+            override fun onSeekTo(pos: Long) {
+                if (pos >= 0L) {
+                    currentPosition = pos
+                    commandAsync("onSeekTo($pos)") { handle ->
+                        MPVLib.nativeSeek(handle, pos.toDouble() / 1000.0)
+                    }
+                    publishPlaybackState(playing = isCurrentlyPlaying, positionMsOverride = pos)
+                }
             }
         }
 
@@ -535,21 +628,30 @@ class MediaPlaybackService : Service() {
     }
 
     /**
-     * Run [block] against the engine, or explain why it could not run.
-     *
-     * A transport command that silently does nothing is the exact defect
-     * this class used to contain, so "no engine" is logged rather than
-     * swallowed.
+     * Dispatch a `libmpv` transport command onto [engineExecutor] so the main
+     * looper never blocks on `mpv_command` / `mpv_get_property` while `libmpv`
+     * is busy opening a slow network stream.
      */
-    private inline fun command(label: String, block: () -> Unit) {
+    private fun commandAsync(label: String, block: (Long) -> Unit) {
         if (ptr() == 0L) {
             Log.w(TAG, "MediaSession.$label ignored: no engine handle")
             return
         }
         try {
-            block()
+            engineExecutor.execute {
+                val handle = ptr()
+                if (handle == 0L) {
+                    Log.w(TAG, "MediaSession.$label skipped on worker: engine handle gone")
+                    return@execute
+                }
+                try {
+                    block(handle)
+                } catch (e: Exception) {
+                    Log.w(TAG, "MediaSession.$label threw ${e.message}", e)
+                }
+            }
         } catch (e: Exception) {
-            Log.w(TAG, "MediaSession.$label threw ${e.message}", e)
+            Log.w(TAG, "MediaSession.$label dispatch failed: ${e.message}")
         }
     }
 
@@ -585,13 +687,19 @@ class MediaPlaybackService : Service() {
     private fun engineFlag(name: String): Boolean =
         engineProperty(name).equals("yes", ignoreCase = true)
 
-    /** Push the current transport state into the session. */
+    /**
+     * Push the current transport state into the session using cached or
+     * worker-supplied position/duration values (never calls `mpv_get_property`
+     * synchronously on the Android main thread).
+     */
     private fun publishPlaybackState(
         playing: Boolean,
         state: Int = if (playing) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED,
+        positionMsOverride: Long? = null,
+        durationMsOverride: Long? = null,
     ) {
         val session = mediaSession ?: return
-        val positionMs = enginePropertyMs("time-pos")
+        val positionMs = positionMsOverride ?: currentPosition
         val playbackSpeed = if (playing) 1.0f else 0.0f
         val builder = PlaybackStateCompat.Builder()
             .setActions(
@@ -611,9 +719,8 @@ class MediaPlaybackService : Service() {
         // Keep the notification's own cache in step so its progress bar
         // and play/pause glyph reflect reality rather than optimism.
         currentPosition = positionMs
-        val liveDuration = enginePropertyMs("duration")
-        if (liveDuration > 0L) {
-            currentDuration = liveDuration
+        if (durationMsOverride != null && durationMsOverride > 0L) {
+            currentDuration = durationMsOverride
         }
         isCurrentlyPlaying = playing
 
@@ -661,10 +768,7 @@ class MediaPlaybackService : Service() {
 
     private fun publishCurrentMetadata(mediaUri: String = "", displaySubtitle: String = "") {
         val session = mediaSession ?: return
-        val durationMs = if (currentDuration > 0L) currentDuration else enginePropertyMs("duration")
-        if (durationMs > 0L) {
-            currentDuration = durationMs
-        }
+        val durationMs = currentDuration
         lastMetadataDurationMs = durationMs
         val builder = MediaMetadataCompat.Builder()
             .putString(MediaMetadataCompat.METADATA_KEY_TITLE, currentTitle)
@@ -750,8 +854,8 @@ class MediaPlaybackService : Service() {
     private fun handleStop() {
         stopTicker("stop command")
         isCurrentlyPlaying = false
-        command("notification-stop") {
-            if (ptr() != 0L) MPVLib.nativeStop(ptr())
+        commandAsync("notification-stop") { handle ->
+            MPVLib.nativeStop(handle)
         }
         publishPlaybackState(playing = false, state = PlaybackStateCompat.STATE_STOPPED)
         releaseMediaSession()

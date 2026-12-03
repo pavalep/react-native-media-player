@@ -1451,17 +1451,29 @@ class MpvBridgeModule(reactContext: ReactApplicationContext) :
     @Override
     override fun setScreenBrightness(brightness: Double) {
         val activity = getCurrentActivity() ?: return
-        val layout = activity.window.attributes
-        layout.screenBrightness = brightness.toFloat().coerceIn(0.0f, 1.0f)
-        activity.window.attributes = layout
+        val clamped = brightness.toFloat().coerceIn(0.0f, 1.0f)
+        activity.runOnUiThread {
+            if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+            try {
+                val layout = activity.window.attributes
+                layout.screenBrightness = clamped
+                activity.window.attributes = layout
+            } catch (e: Throwable) {
+                Log.w(TAG, "setScreenBrightness($clamped) failed: ${e.message}")
+            }
+        }
     }
 
     @ReactMethod(isBlockingSynchronousMethod = true)
     @Override
     override fun getScreenBrightness(): Double {
         val activity = getCurrentActivity() ?: return 1.0
-        val b = activity.window.attributes.screenBrightness
-        return if (b < 0f) 1.0 else b.toDouble()
+        return try {
+            val b = activity.window.attributes.screenBrightness
+            if (b < 0f) 1.0 else b.toDouble()
+        } catch (_: Throwable) {
+            1.0
+        }
     }
 
     // ── Keep Screen On (W2.12) ──
