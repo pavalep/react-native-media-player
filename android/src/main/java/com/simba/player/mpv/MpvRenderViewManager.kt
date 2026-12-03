@@ -5,6 +5,7 @@ import com.facebook.react.module.annotations.ReactModule
 import com.facebook.react.uimanager.SimpleViewManager
 import com.facebook.react.uimanager.ThemedReactContext
 import com.facebook.react.uimanager.annotations.ReactProp
+import com.simba.player.PlaybackHost
 
 /**
  * Fabric-facing ViewManager for the mpv rendering SurfaceView.
@@ -48,19 +49,39 @@ class MpvRenderViewManager : SimpleViewManager<MpvRenderView>() {
     // [MpvRenderViewRegistry], which is what `isSurfaceMounted()` asks —
     // the answer is true by construction instead of by a call nobody makes.
     MpvRenderViewRegistry.register(view)
+    // Bind immediately to the exact 64-bit Kotlin Long handle if the engine
+    // is already alive (avoids waiting on a JS Double prop round-trip).
+    val liveHandle = PlaybackHost.handle()
+    if (liveHandle != 0L) {
+      view.setNativePtr(liveHandle)
+    }
     return view
   }
 
   /**
    * Bind this surface to an mpv handle.
    *
-   * Typed `Double` rather than `Int32`: mpv handles are 64-bit pointers, and
-   * an `Int32` prop would truncate them to 32 bits and hand mpv a pointer to
-   * nothing. Codegen maps the spec's `Double` to a Kotlin `double`.
+   * On Android 11+ real ARM64 devices (Scudo allocator with Top-Byte-Ignore
+   * pointer tagging, e.g. `0xb400_007a_xxxx_xxxx`), a 64-bit native pointer
+   * exceeds IEEE-754 `Double`'s 53-bit mantissa and loses its lower 11 bits
+   * when round-tripped through JavaScript. C++'s `NativeMpvReadLease` then
+   * rejects the corrupted pointer (`handle_ != g_mpv`), leaving `wid = -1`
+   * and `vo = null` (black video with audio playing).
+   *
+   * Always resolve non-zero binds to the authoritative 64-bit Kotlin `Long`
+   * owned by [PlaybackHost.handle] so the exact pointer reaches `libmpv`.
    */
   @ReactProp(name = "nativePtr")
   fun setNativePtr(view: MpvRenderView, nativePtr: Double) {
-    view.setNativePtr(nativePtr.toLong())
+    val authoritative = PlaybackHost.handle()
+    val resolved = if (nativePtr != 0.0 && authoritative != 0L) {
+      authoritative
+    } else if (authoritative != 0L && view.nativePtrHandle() == 0L) {
+      authoritative
+    } else {
+      nativePtr.toLong()
+    }
+    view.setNativePtr(resolved)
   }
 
   /**

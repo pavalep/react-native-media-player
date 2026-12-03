@@ -340,6 +340,9 @@ class MpvRenderView(context: Context) : SurfaceView(context),
      * Call when the native mpv handle is available.
      */
     fun setNativePtr(ptr: Long) {
+        if (nativePtr == ptr && ptr != 0L && attachedSurface != null) {
+            return
+        }
         nativePtr = ptr
         // New handle — any previously attached surface must be rebound
         // (mpv's wid still points at the previous handle's surface).
