@@ -48,8 +48,8 @@ fi
 
 MEDIUM_DECODERS="\
 h264_mediacodec,hevc_mediacodec,vp8_mediacodec,vp9_mediacodec,av1_mediacodec,mpeg2_mediacodec,mpeg4_mediacodec,\
-h264,hevc,vp8,vp9,av1,mpeg1video,mpeg2video,mpeg4,msmpeg4v1,msmpeg4v2,msmpeg4v3,h263,h263p,flv,theora,mjpeg,png,webp,gif,bmp,\
-aac,aac_latm,mp3,mp3float,mp2,mp2float,mp1,opus,vorbis,flac,alac,ac3,eac3,dca,truehd,mlp,wmav1,wmav2,wmapro,amrnb,amrwb,\
+h264,hevc,vp8,vp9,av1,mpeg1video,mpeg2video,mpeg4,msmpeg4v1,msmpeg4v2,msmpeg4v3,h263,h263p,flv,theora,mjpeg,png,webp,gif,bmp,fits,\
+aac,aac_latm,mp3,mp3float,mp2,mp2float,mp1,opus,vorbis,flac,alac,ac3,eac3,dca,truehd,mlp,wmav1,wmav2,wmapro,amrnb,amrwb,tak,\
 pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_f64le,pcm_u8,pcm_alaw,pcm_mulaw,adpcm_ima_wav,adpcm_ms,\
 subrip,srt,ass,ssa,webvtt,mov_text,dvbsub,dvdsub,pgssub,text,jacosub,microdvd,mpl2,realtext,sami,stl,subviewer,subviewer1,vplayer"
 
@@ -57,7 +57,7 @@ MEDIUM_PARSERS="\
 h264,hevc,vp8,vp9,av1,mpeg4video,mpegvideo,mpegaudio,aac,aac_latm,ac3,dca,flac,opus,vorbis,mjpeg,png,webp,dvdsub,dvbsub"
 
 MEDIUM_BSFS="\
-h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc,vp9_superframe,vp9_superframe_split,av1_metadata,av1_frame_split,av1_frame_merge,extract_extradata,null"
+h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc,vp9_superframe,vp9_superframe_split,av1_metadata,av1_frame_split,av1_frame_merge,smpte436m_to_eia608,extract_extradata,null"
 
 MEDIUM_FILTERS="\
 equalizer,volume,aformat,anull,anullsrc,anullsink,aresample,atempo,bass,treble,superequalizer,firequalizer,loudnorm,dynaudnorm,\
@@ -65,12 +65,12 @@ format,null,scale,yadif,bwdif,transpose,hflip,vflip,crop,pad,fps,buffersink,buff
 
 LIGHT_DECODERS="\
 h264_mediacodec,hevc_mediacodec,vp9_mediacodec,av1_mediacodec,\
-h264,hevc,mjpeg,png,\
-aac,aac_latm,mp3,mp3float,opus,vorbis,flac,pcm_s16le,pcm_s24le,pcm_f32le,pcm_u8,\
+h264,hevc,mjpeg,png,fits,\
+aac,aac_latm,mp3,mp3float,opus,vorbis,flac,tak,pcm_s16le,pcm_s24le,pcm_f32le,pcm_u8,\
 subrip,srt,ass,ssa,webvtt,mov_text,text"
 
 LIGHT_PARSERS="h264,hevc,vp9,av1,mpegaudio,aac,aac_latm,flac,opus,vorbis,mjpeg,png"
-LIGHT_BSFS="h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc,extract_extradata,null"
+LIGHT_BSFS="h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc,smpte436m_to_eia608,extract_extradata,null"
 LIGHT_FILTERS="equalizer,volume,aformat,anull,aresample,atempo,format,null,scale,buffersink,buffer,abuffersink,abuffer"
 
 # ── 3. Per-ABI cross-compile helper ─────────────────────────────────────────
@@ -214,10 +214,11 @@ build_profile_abi() {
     | awk 'NF >= 3 {print $3}' | sed 's/@.*//' | sort -u > "${DEFINED_SYMS}"
 
   : > "${MISSING_SYMS}"
-  for CONSUMER in "${DEST}/libmpv.so" "${DEST}/libavformat.so"; do
+  for CONSUMER in "${DEST}/libmpv.so" "${DEST}/libavformat.so" "${DEST}/libavcodec.so" "${DEST}/libavfilter.so" "${DEST}/libplayer.so"; do
+    [ -f "${CONSUMER}" ] || continue
     "${NM_BIN}" -D --undefined-only "${CONSUMER}" 2>/dev/null \
       | awk '{print $NF}' | sed 's/@.*//' \
-      | grep -E '^(avcodec_|avfilter_|av_packet_|av_parser_|av_bsf_|av_codec_)' \
+      | grep -E '^(av|avpriv|ff|sws|swr|mpv)_' \
       | sort -u \
       | comm -23 - "${DEFINED_SYMS}" >> "${MISSING_SYMS}" || true
   done

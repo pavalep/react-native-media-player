@@ -217,8 +217,35 @@ object MPVLib {
     // Idempotent: `System.loadLibrary` no-ops if the library is already
     // mapped, so this is safe to call from multiple entry points
     // (MPVLib.init + MpvBridgeModule's class init).
+    @Volatile
+    private var nativeLoaded = false
+
+    fun isNativeLoaded(): Boolean = nativeLoaded
+
+    /**
+     * Loads `libc++_shared` + `libsimbaplayer_mpv` idempotently.
+     * Supports both bundled delivery (loads immediately in `init`) and
+     * Google Play Feature Delivery / on-demand dynamic feature modules
+     * (call again after SplitInstallManager + SplitCompat.install completes).
+     */
+    @Synchronized
+    fun ensureNativeLoaded(): Boolean {
+        if (nativeLoaded) return true
+        return try {
+            System.loadLibrary("c++_shared")
+            System.loadLibrary("simbaplayer_mpv")
+            nativeLoaded = true
+            true
+        } catch (e: UnsatisfiedLinkError) {
+            android.util.Log.w(
+                "MPVLib",
+                "Native libmpv not yet available (on-demand delivery pending?): ${e.message}",
+            )
+            false
+        }
+    }
+
     init {
-        System.loadLibrary("c++_shared")
-        System.loadLibrary("simbaplayer_mpv")
+        ensureNativeLoaded()
     }
 }
