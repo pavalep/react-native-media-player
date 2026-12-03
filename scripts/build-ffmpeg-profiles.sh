@@ -66,10 +66,10 @@ format,null,scale,yadif,bwdif,transpose,hflip,vflip,crop,pad,fps,buffersink,buff
 LIGHT_DECODERS="\
 h264_mediacodec,hevc_mediacodec,vp9_mediacodec,av1_mediacodec,\
 h264,hevc,mjpeg,png,fits,\
-aac,aac_latm,mp3,mp3float,opus,vorbis,flac,tak,pcm_s16le,pcm_s24le,pcm_f32le,pcm_u8,\
+aac,aac_latm,mp3,mp3float,opus,vorbis,flac,ac3,dca,tak,pcm_s16le,pcm_s24le,pcm_f32le,pcm_u8,\
 subrip,srt,ass,ssa,webvtt,mov_text,text"
 
-LIGHT_PARSERS="h264,hevc,vp9,av1,mpegaudio,aac,aac_latm,flac,opus,vorbis,mjpeg,png"
+LIGHT_PARSERS="h264,hevc,vp9,av1,mpegvideo,mpegaudio,aac,aac_latm,ac3,dca,flac,opus,vorbis,mjpeg,png"
 LIGHT_BSFS="h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc,smpte436m_to_eia608,extract_extradata,null"
 LIGHT_FILTERS="equalizer,volume,aformat,anull,aresample,atempo,format,null,scale,buffersink,buffer,abuffersink,abuffer"
 
