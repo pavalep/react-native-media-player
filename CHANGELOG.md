@@ -1,5 +1,12 @@
 
 
+## [3.6.2] - 2026-12-03
+
+### Fixed
+
+- **x86_64 video playback crash inside `libavutil` (SIGSEGV, `SI_KERNEL`).** The curated `medium`/`light` profiles built their replacement `libavcodec.so`/`libavfilter.so` with `--disable-asm` on x86_64, while every library they link against (`libmpv.so`, `libavformat.so`, `libavutil.so`, `libswscale.so`) comes from the upstream mpv-android build with ASM enabled. Playing a video stream crashed on a 32-byte-aligned AVX load (`vmovaps 0x80(%rdx)`) against a 16-byte-aligned pointer, on both hardware- and software-decoded streams; the `full` profile (stock upstream FFmpeg) played the same streams fine. The x86_64 profile build now keeps ASM enabled so its codegen and buffer-alignment assumptions match the upstream FFmpeg build it is linked with. Requires `nasm` at build time (installed by `release.yml`).
+- The `x86` (32-bit) profile build keeps `--disable-asm`; it is not shipped by consumers and has no matching test surface.
+
 ## [3.5.2] - 2026-11-27
 
 ### Fixed

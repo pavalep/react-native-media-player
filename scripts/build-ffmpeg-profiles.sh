@@ -102,7 +102,20 @@ build_profile_abi() {
       ARCH="x86_64"
       CPU="x86-64"
       TARGET_TRIPLE="x86_64-linux-android"
-      EXTRA_CFG="--disable-asm"
+      # Keep x86_64 ASM ENABLED so the curated libavcodec/libavfilter match the
+      # upstream mpv-android libavutil/libavformat build they link against.
+      #
+      # v3.6.2 history: this used to be `--disable-asm`. A C-only custom
+      # libavcodec/libavfilter pair passes buffers whose alignment differs from
+      # what the asm-enabled upstream libavutil expects, and playback of an
+      # H.264 stream crashed with:
+      #   Fatal signal 11 (SIGSEGV), code 128 (SI_KERNEL)
+      #   #00 pc ... lib/x86_64/libavutil.so
+      # Disassembly showed a 32-byte-aligned AVX load (`vmovaps 0x80(%rdx)`)
+      # on a 16-byte-aligned pointer. Building with ASM enabled removes the
+      # mixed-codegen hazard. Requires `nasm` on the build host (release.yml
+      # installs it for this job).
+      EXTRA_CFG=""
       ;;
     *)
       echo "::error::Unsupported ABI: ${ABI}"

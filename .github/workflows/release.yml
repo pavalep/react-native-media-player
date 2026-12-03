@@ -97,6 +97,18 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Install nasm (x86_64 FFmpeg ASM for curated profiles)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # v3.6.2: the x86_64 medium/light profiles are built with ASM ENABLED
+          # to match the upstream mpv-android FFmpeg build (a C-only build
+          # crashed inside libavutil's AVX kernels). FFmpeg's x86_64 asm needs
+          # nasm/yasm at configure time.
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends nasm
+          nasm -v
+
       - name: Setup Android SDK (NDK + cmake for native build)
         uses: android-actions/setup-android@v3
         with:
