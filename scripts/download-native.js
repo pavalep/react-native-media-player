@@ -56,10 +56,66 @@ const { execFileSync } = require('child_process');
 
 const REPO_OWNER = 'pavalep';
 const REPO_NAME = 'react-native-media-player';
-// The asset basename uploaded by the release workflow (and the one-off
-// manual upload for v1.5.14). Keep this in sync with release.yml.
-const ASSET_BASENAME = 'jniLibs.tar.gz';
+const VALID_PROFILES = ['full', 'medium', 'light'];
 const SHA_SUFFIX = '.sha256';
+const PROFILE_STAMP_FILE = '.rnmp-profile';
+
+function assetBasenameForProfile(profile) {
+  return profile === 'full' ? 'jniLibs.tar.gz' : `jniLibs-${profile}.tar.gz`;
+}
+
+/**
+ * Resolves the consumer's requested native library profile:
+ *   1. `RNMP_PROFILE` environment variable (`full` | `medium` | `light`)
+ *   2. Consumer app `package.json` → `"reactNativeMediaPlayer": { "profile": "..." }`
+ *   3. Default: `'full'` (100% backwards-compatible)
+ */
+function resolveRequestedProfile(libRootDir) {
+  const envVal = (process.env.RNMP_PROFILE || '').trim().toLowerCase();
+  if (envVal) {
+    if (!VALID_PROFILES.includes(envVal)) {
+      fail(
+        `Invalid RNMP_PROFILE="${envVal}". Expected one of: ${VALID_PROFILES.join(', ')}.`
+      );
+    }
+    return { profile: envVal, source: 'RNMP_PROFILE env' };
+  }
+
+  // Candidate consumer roots: INIT_CWD (set by npm/yarn/pnpm during postinstall)
+  // and parent directories outside node_modules.
+  const candidates = [];
+  if (process.env.INIT_CWD) {
+    candidates.push(path.resolve(process.env.INIT_CWD));
+  }
+  const nmMarker = `${path.sep}node_modules${path.sep}`;
+  const nmIdx = libRootDir.lastIndexOf(nmMarker);
+  if (nmIdx !== -1) {
+    candidates.push(libRootDir.slice(0, nmIdx));
+  }
+
+  for (const dir of candidates) {
+    const consumerPkgPath = path.join(dir, 'package.json');
+    if (!fs.existsSync(consumerPkgPath)) continue;
+    try {
+      const consumerPkg = JSON.parse(fs.readFileSync(consumerPkgPath, 'utf8'));
+      const cfg = consumerPkg && consumerPkg.reactNativeMediaPlayer;
+      const raw = cfg && typeof cfg.profile === 'string' ? cfg.profile.trim().toLowerCase() : '';
+      if (raw) {
+        if (!VALID_PROFILES.includes(raw)) {
+          fail(
+            `Invalid reactNativeMediaPlayer.profile="${raw}" in ${consumerPkgPath}. ` +
+            `Expected one of: ${VALID_PROFILES.join(', ')}.`
+          );
+        }
+        return { profile: raw, source: consumerPkgPath };
+      }
+    } catch (_) {
+      // Ignore malformed consumer package.json; fall through to default
+    }
+  }
+
+  return { profile: 'full', source: 'default' };
+}
 
 // Expected minimum content: the consumer's CMakeLists.txt checks for
 // `jniLibs/<abi>/libmpv.so` for every ABI we publish. If any of these
@@ -127,18 +183,31 @@ if (!fs.existsSync(pkgPath)) {
 const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
 const version = pkg.version;
 const tag = `v${version}`;
-debug(`lib version=${version}, tag=${tag}`);
+const { profile: PROFILE, source: PROFILE_SOURCE } = resolveRequestedProfile(libRoot);
+const ASSET_BASENAME = assetBasenameForProfile(PROFILE);
+const EXPECTED_STAMP = `${version}:${PROFILE}`;
+debug(`lib version=${version}, tag=${tag}, profile=${PROFILE} (${PROFILE_SOURCE}), asset=${ASSET_BASENAME}`);
 debug(`RELEASE_BASE=${RELEASE_BASE}`);
 
 // ---------------------------------------------------------------------------
-// Step 2: Idempotency check — if binaries are already present, skip.
+// Step 2: Idempotency check — if matching profile binaries are present, skip.
 // ---------------------------------------------------------------------------
 
 const jniLibsRoot = path.join(libRoot, 'android', 'src', 'main', 'jniLibs');
 const probeFile = path.join(jniLibsRoot, REQUIRED_ABIS[0], REQUIRED_PROBE);
+const stampFile = path.join(jniLibsRoot, PROFILE_STAMP_FILE);
 if (fs.existsSync(probeFile)) {
-  debug(`Probe ${probeFile} exists; binaries already present. Skipping download.`);
-  process.exit(0);
+  const existingStamp = fs.existsSync(stampFile)
+    ? fs.readFileSync(stampFile, 'utf8').trim()
+    : `${version}:full`;
+  if (existingStamp === EXPECTED_STAMP) {
+    debug(`Probe ${probeFile} matches stamp (${EXPECTED_STAMP}); skipping download.`);
+    process.exit(0);
+  }
+  log(`Profile change detected (${existingStamp} -> ${EXPECTED_STAMP}); refreshing native libraries...`);
+  for (const abi of REQUIRED_ABIS) {
+    try { fs.rmSync(path.join(jniLibsRoot, abi), { recursive: true, force: true }); } catch (_) {}
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -317,7 +386,7 @@ async function diagnoseRelease404(downloadErr) {
 // ---------------------------------------------------------------------------
 
 async function downloadAndExtract() {
-  log(`Downloading native libraries for @simba-dev/react-native-media-player@${version}...`);
+  log(`Downloading native libraries for @simba-dev/react-native-media-player@${version} (profile: ${PROFILE})...`);
   const downloadUrl = await findRelease();
 
   const tmpDir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'rnmp-native-'));
@@ -413,7 +482,8 @@ async function downloadAndExtract() {
         `published assets at ${RELEASE_BASE}/releases/tag/${tag}.`
       );
     }
-    log(`Native libraries installed (${REQUIRED_ABIS.length} ABIs verified).`);
+    fs.writeFileSync(stampFile, `${EXPECTED_STAMP}\n`, 'utf8');
+    log(`Native libraries installed (profile: ${PROFILE}, ${REQUIRED_ABIS.length} ABIs verified).`);
   } finally {
     // Clean up temp dir regardless of success/failure.
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) { /* best effort */ }

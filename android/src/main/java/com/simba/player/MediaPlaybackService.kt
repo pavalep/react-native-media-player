@@ -132,11 +132,6 @@ class MediaPlaybackService : Service() {
          */
         const val EXTRA_SESSION_TOKEN = "sessionToken"
 
-        // Notification action indices (compact view ordering)
-        private const val INDEX_PLAY = 0
-        private const val INDEX_NEXT = 1
-        private const val INDEX_PREV = 2
-
         @Volatile
         private var isRunning = false
 
@@ -936,8 +931,12 @@ class MediaPlaybackService : Service() {
         // need is already rendered and already wired to a real command.
         // Stop additionally gets the MediaStyle cancel button below.
         val session = mediaSession
+        // Do NOT call setShowActionsInCompactView(...) here: builder has 0
+        // manual actions (transport buttons come from the MediaSession token),
+        // and passing action indices with an empty actions list crashes
+        // Android 11 and below with IllegalArgumentException (action 0 out of
+        // bounds, max -1).
         val mediaStyle = androidx.media.app.NotificationCompat.MediaStyle()
-            .setShowActionsInCompactView(INDEX_PLAY, INDEX_NEXT, INDEX_PREV)
             .setShowCancelButton(true)
             .setCancelButtonIntent(buildActionIntent(this, ACTION_STOP))
         if (session != null) {

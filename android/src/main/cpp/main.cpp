@@ -33,6 +33,7 @@ static pthread_t g_eventThread = 0;
 // "JNI ERROR: jobject is an invalid JNI transition frame reference".
 // Keep the global ref alive until the VO is stopped (vo=null) + detached.
 jobject g_surface = nullptr;
+static std::mutex g_surfaceMutex;
 
 // Cached Java references
 jclass g_cls_MPVLib = nullptr;
@@ -493,10 +494,14 @@ Java_com_simba_player_mpv_MPVLib_nativeSetPropertyString(
 extern "C" JNIEXPORT void JNICALL
 Java_com_simba_player_mpv_MPVLib_nativeAttachSurface(
     JNIEnv *env, jclass, jlong nativePtr, jobject surface) {
-    std::unique_lock<std::shared_mutex> lifecycleLock(g_mpvLifecycleMutex);
-    if (!nativePtr || nativePtr != reinterpret_cast<jlong>(g_mpv) || !g_initialized.load()) return;
+    // Use a shared lifecycle lease (not unique_lock) so UI-thread Surface
+    // attach/detach is never starved into an ANR by background property or
+    // command calls holding shared_lock, while still excluding nativeDestroy.
+    NativeMpvReadLease lease(nativePtr);
+    if (!lease.valid()) return;
 
-    mpv_handle *mpv = g_mpv;
+    std::lock_guard<std::mutex> surfaceLock(g_surfaceMutex);
+    mpv_handle *mpv = lease.get();
 
     if (surface) {
         // ── Attach surface ──────────────────────────────────────────────

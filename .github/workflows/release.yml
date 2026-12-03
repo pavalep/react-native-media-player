@@ -84,9 +84,9 @@ jobs:
   # commit message (this release's commit).
   # -------------------------------------------------------------------------
   build-native-libs:
-    name: Build native libs (jniLibs/)
+    name: Build native libs (jniLibs/ full + medium + light)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -243,49 +243,51 @@ jobs:
             fi
           done
 
-      - name: Tar + SHA-256 the assembled jniLibs/
+      - name: Build curated FFmpeg n9.0 profiles (medium & light)
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.1.12297006
+          TARGET_ABIS: ${{ env.TARGET_ABIS }}
         shell: bash
         run: |
           set -euo pipefail
-          # IMPORTANT: tar with the FULL relative path `android/src/main/jniLibs`
-          # (not `-C android/src/main jniLibs`) so the archive's internal paths
-          # are `android/src/main/jniLibs/<abi>/libmpv.so`. When the postinstall
-          # script on the consumer side runs `tar -xzf jniLibs.tar.gz` from
-          # `node_modules/@simba-dev/react-native-media-player/`, the files land
-          # at `node_modules/.../android/src/main/jniLibs/<abi>/libmpv.so` —
-          # the exact path the consumer's CMakeLists.txt probes for at
-          # configure time (`cpp/../jniLibs/<abi>/libmpv.so`).
-          #
-          # If we'd used `tar -C android/src/main jniLibs` instead, internal
-          # paths would be `jniLibs/<abi>/libmpv.so` and files would extract
-          # to `node_modules/.../jniLibs/<abi>/libmpv.so` — one directory
-          # short of where CMake looks, producing the
-          # "libmpv.so not found at android/src/main/jniLibs/..."
-          # error during the consumer's gradle build.
+          bash scripts/build-ffmpeg-profiles.sh android/src/main/jniLibs _profiles
+
+      - name: Tar + SHA-256 the assembled jniLibs/ (full, medium, light)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Full profile (default, backwards-compatible basename jniLibs.tar.gz)
           tar -czf jniLibs.tar.gz android/src/main/jniLibs
           SHA=$(sha256sum jniLibs.tar.gz | awk '{print $1}')
           printf '%s  jniLibs.tar.gz\n' "$SHA" > jniLibs.tar.gz.sha256
-          echo "jniLibs.tar.gz size: $(stat -c%s jniLibs.tar.gz) bytes"
-          echo "jniLibs.tar.gz sha256: ${SHA}"
-          # Sanity check that internal paths are correct. We use `>file` +
-          # `head` instead of `tar -tzf | head -5` because the pipe causes
-          # SIGPIPE on tar (head closes its stdin after 5 lines), which —
-          # combined with `set -euo pipefail` — fails the step even though
-          # the tarball itself is fine. The `|| true` below is belt-and-braces
-          # against any other head/tar SIGPIPE-related quirk.
-          tar -tzf jniLibs.tar.gz > /tmp/tarlist.txt
-          echo "---first 5 internal paths (sanity check)---"
+          echo "jniLibs.tar.gz (full) size: $(stat -c%s jniLibs.tar.gz) bytes, sha256: ${SHA}"
+
+          # Curated profiles: medium & light (identical internal paths android/src/main/jniLibs/<abi>/...)
+          for PROFILE in medium light; do
+            TAR="jniLibs-${PROFILE}.tar.gz"
+            tar -czf "$TAR" -C "_profiles/${PROFILE}" android/src/main/jniLibs
+            PSHA=$(sha256sum "$TAR" | awk '{print $1}')
+            printf '%s  %s\n' "$PSHA" "$TAR" > "${TAR}.sha256"
+            echo "${TAR} (${PROFILE}) size: $(stat -c%s "$TAR") bytes, sha256: ${PSHA}"
+          done
+
+          # Sanity check internal paths of medium tarball
+          tar -tzf jniLibs-medium.tar.gz > /tmp/tarlist.txt
+          echo "---first 5 internal paths of jniLibs-medium.tar.gz---"
           head -5 /tmp/tarlist.txt || true
           rm -f /tmp/tarlist.txt
-          cat jniLibs.tar.gz.sha256
 
-      - name: Upload jniLibs.tar.gz as workflow artifact
+      - name: Upload jniLibs tarballs as workflow artifact
         uses: actions/upload-artifact@v4
         with:
           name: jniLibs-${{ github.ref_name }}
           path: |
             jniLibs.tar.gz
             jniLibs.tar.gz.sha256
+            jniLibs-medium.tar.gz
+            jniLibs-medium.tar.gz.sha256
+            jniLibs-light.tar.gz
+            jniLibs-light.tar.gz.sha256
           # Short retention — the release job consumes it immediately.
           retention-days: 1
 
@@ -564,22 +566,24 @@ jobs:
         run: |
           set -euo pipefail
           ART_DIR="_artifacts"
-          # actions/download-artifact@v4 may or may not create a subdirectory
-          # depending on whether there's a conflict (v3 always created one,
-          # v4 is smarter). Locate the tarball + sha by name to handle both.
-          TARBALL=$(find "$ART_DIR" -name "jniLibs.tar.gz" -type f | head -1)
-          SHA=$(find "$ART_DIR" -name "jniLibs.tar.gz.sha256" -type f | head -1)
-          if [ -z "$TARBALL" ] || [ -z "$SHA" ]; then
-            echo "::error::Could not locate jniLibs.tar.gz / jniLibs.tar.gz.sha256 under $ART_DIR"
-            echo "::error::Artifact directory contents:"
-            ls -lR "$ART_DIR" || true
-            exit 1
-          fi
-          echo "Will attach: $TARBALL ($(stat -c%s "$TARBALL") bytes) + $SHA"
+          ASSETS=()
+          for F in \
+            jniLibs.tar.gz jniLibs.tar.gz.sha256 \
+            jniLibs-medium.tar.gz jniLibs-medium.tar.gz.sha256 \
+            jniLibs-light.tar.gz jniLibs-light.tar.gz.sha256; do
+            FOUND=$(find "$ART_DIR" -name "$F" -type f | head -1)
+            if [ -z "$FOUND" ]; then
+              echo "::error::Could not locate $F under $ART_DIR"
+              ls -lR "$ART_DIR" || true
+              exit 1
+            fi
+            echo "Will attach: $FOUND ($(stat -c%s "$FOUND") bytes)"
+            ASSETS+=("$FOUND")
+          done
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG already exists. Uploading assets only."
-            gh release upload "$TAG" "$TARBALL" "$SHA" --clobber
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
           else
             echo "Creating release $TAG with assets."
             ARGS=(
@@ -591,7 +595,7 @@ jobs:
             if [ "$PRERELEASE_FLAG" = "true" ]; then
               ARGS+=(--prerelease)
             fi
-            ARGS+=("$TARBALL" "$SHA")
+            ARGS+=("${ASSETS[@]}")
             gh release create "${ARGS[@]}"
           fi
           echo "Release assets:"
