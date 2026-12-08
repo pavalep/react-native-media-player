@@ -1281,10 +1281,30 @@ export function applyPlayerEvent(
   switch (event) {
     case 'onLoadRequested': {
       // The engine has been asked for a file and has not reported it
-      // yet: the file is OPENING. This is the window a loading
-      // indicator belongs to, and it is the reason `isLoading` exists —
-      // see `PlayerState.isLoading`.
-      return { state: { ...state, isLoading: true }, progress };
+      // yet: the file is OPENING. Reset transient playback state/progress
+      // from any previous track so stale positionMs/durationMs/isPlaying
+      // never bleed into the new track's loading/buffering UI.
+      return {
+        state: {
+          ...state,
+          isLoading: true,
+          isPlaying: false,
+          isBuffering: false,
+          positionMs: 0,
+          durationMs: 0,
+          error: null,
+        },
+        progress: {
+          ...progress,
+          positionMs: 0,
+          durationMs: 0,
+          isBuffering: false,
+          isSeeking: false,
+          seekable: false,
+          cacheRanges: [],
+          cacheFill: 0,
+        },
+      };
     }
     case 'onFileLoaded': {
       const file = (p.file ?? undefined) as MpvFileInfo | undefined;

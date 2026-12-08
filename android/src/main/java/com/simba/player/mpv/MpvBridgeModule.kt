@@ -711,44 +711,74 @@ class MpvBridgeModule(reactContext: ReactApplicationContext) :
          * changes, when the video's aspect changes, and when the playback
          * state changes (the action's icon is state-driven).
          */
-        private fun commitPipParams(activity: Activity) {
-            // `setPictureInPictureParams` needs API 26. Below it the
-            // params only matter at the entry moment.
+        private val pipParamsExecutor: java.util.concurrent.ExecutorService =
+            java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+                Thread(runnable, "simba-pip-params").apply { isDaemon = true }
+            }
+        private val pipCommitInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        /**
+         * Build `PictureInPictureParams` OFF the Android UI thread (avoiding
+         * synchronous `mpv_get_property` JNI stalls / `SIMBA-C` ANRs on the
+         * main thread) and commit the result on the UI thread.
+         */
+        private fun commitPipParamsAsync(activity: Activity) {
             if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O) return
-            val params = buildCurrentPipParams(activity)
+            if (activity.isFinishing || activity.isDestroyed) return
+            if (activity.isInPictureInPictureMode) return
+            if (!pipCommitInFlight.compareAndSet(false, true)) return
+            val activityRef = java.lang.ref.WeakReference(activity)
             try {
-                activity.setPictureInPictureParams(params)
-                Log.i(TAG, "companion.commitPipParams: committed the PiP params")
+                pipParamsExecutor.execute {
+                    try {
+                        val act = activityRef.get() ?: return@execute
+                        if (act.isFinishing || act.isDestroyed || act.isInPictureInPictureMode) return@execute
+                        val params = buildCurrentPipParams(act)
+                        UiThreadUtil.runOnUiThread {
+                            val uiAct = activityRef.get() ?: return@runOnUiThread
+                            if (uiAct.isFinishing || uiAct.isDestroyed || uiAct.isInPictureInPictureMode) {
+                                return@runOnUiThread
+                            }
+                            try {
+                                uiAct.setPictureInPictureParams(params)
+                                Log.i(TAG, "companion.commitPipParamsAsync: committed PiP params")
+                            } catch (t: Throwable) {
+                                Log.w(TAG, "companion.commitPipParamsAsync: setPictureInPictureParams threw", t)
+                            }
+                        }
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "companion.commitPipParamsAsync: buildCurrentPipParams threw", t)
+                    } finally {
+                        pipCommitInFlight.set(false)
+                    }
+                }
             } catch (t: Throwable) {
-                Log.w(TAG, "companion.commitPipParams: setPictureInPictureParams threw", t)
+                pipCommitInFlight.set(false)
+                Log.w(TAG, "companion.commitPipParamsAsync: executor rejected", t)
             }
         }
 
         /**
-         * Re-commit the PiP params, on the UI thread.
-         *
-         * The Activity's params have to be set on the UI thread, and the
-         * callers of this are not always on it (the bridge's commands run
-         * on the module queue).
+         * Re-commit the PiP params without blocking the Android UI thread.
          */
         fun onPlaybackStateChanged() {
-            UiThreadUtil.runOnUiThread {
-                val activity = instance?.currentActivity ?: return@runOnUiThread
-                commitPipParams(activity)
-            }
+            val activity = instance?.currentActivity ?: return
+            commitPipParamsAsync(activity)
         }
 
         /**
          * Re-commit the PiP params after the picture's geometry changed.
-         *
-         * The source rect hint is the region of the window the video
-         * occupies, so a moved or resized picture makes the committed
-         * hint stale. Called from the picture view's layout callback, on
-         * the UI thread.
+         * Never runs while already in PiP mode (avoids overwriting sourceRectHint
+         * with the tiny PiP window bounds and blocking the UI thread on JNI).
          */
         fun onPictureBoundsChanged() {
             val activity = instance?.currentActivity ?: return
-            commitPipParams(activity)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N &&
+                activity.isInPictureInPictureMode
+            ) {
+                return
+            }
+            commitPipParamsAsync(activity)
         }
 
         /**
@@ -2966,6 +2996,7 @@ class MpvBridgeModule(reactContext: ReactApplicationContext) :
         val fileOptions = MpvFileOptions.buildLoadFileOptions(
             MpvFileOptions.parseHeaders(optString(options, "headersJson"))
         )
+        emitLoadRequested(uri)
         try {
             if (fileOptions == null) {
                 MPVLib.nativeLoadFile(handle, resolvedPath)
@@ -3369,35 +3400,59 @@ class MpvBridgeModule(reactContext: ReactApplicationContext) :
             Log.w(TAG, "[PlaybackTrace][Bridge][enterPip] refused: no activity or SDK < N")
             return false
         }
-        // v1.9.3 — SPEC invariant I7 (a TS signature must agree with the
-        // native reality it forwards to).
-        //
-        // These two params were declared `String` (non-null, REQUIRED)
-        // while `MpvPlayerModule.ts` declares them optional. TurboModule
-        // enforces the KOTLIN arity, so the JS call
-        // `enterPip()` with zero arguments was rejected before it ever
-        // reached this body:
-        //
-        //   Exception in HostFunction: TurboModule method "enterPip"
-        //   called with 0 arguments (expected argument count: 2)
-        //
-        // The Kotlin side is now nullable, which is what the TS contract
-        // has always claimed, so both zero-arg and two-arg calls are
-        // legal. The defaults below keep the PiP notification useful
-        // rather than blank.
+        if (activity.isFinishing || activity.isDestroyed) {
+            Log.w(TAG, "[PlaybackTrace][Bridge][enterPip] refused: activity finishing/destroyed")
+            return false
+        }
+        if (activity.isInPictureInPictureMode) {
+            Log.i(TAG, "[PlaybackTrace][Bridge][enterPip] already in PiP mode")
+            return true
+        }
+        if (!MpvRenderViewRegistry.hasLiveView()) {
+            Log.w(TAG, "[PlaybackTrace][Bridge][enterPip] refused: no mounted video surface")
+            return false
+        }
+        val state = PlaybackState.live()
+        if (!PlaybackState.hasMedia(state)) {
+            Log.w(TAG, "[PlaybackTrace][Bridge][enterPip] refused: no active media loaded (state=$state)")
+            return false
+        }
         val title = chapterTitle?.takeIf { it.isNotBlank() } ?: DEFAULT_PIP_TITLE
         val pct = progressPct?.takeIf { it.isNotBlank() } ?: DEFAULT_PIP_PROGRESS
-        // The Activity is remembered, because the PiP mode-changed callback
-        // needs its window (to find the consumer's chrome) and it arrives
-        // while the Activity is paused.
         rememberPipActivity(activity)
-        // The params are committed BEFORE the window is requested, so the
-        // platform has the source rect hint it ANIMATES FROM.
-        commitPipParams(activity)
-        // The params are built and the window is requested by the
-        // companion's ONE builder - the same one the native HOME path
-        // uses - so the two paths cannot drift apart.
-        return enterPictureInPicture(activity, title, pct)
+
+        // Build params ONCE on this background TurboModule thread (never twice,
+        // and never blocking the UI thread on JNI), then invoke
+        // enterPictureInPictureMode on the Android UI thread.
+        return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            val pipParams = buildCurrentPipParams(activity, title, pct, state)
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                try {
+                    activity.enterPictureInPictureMode(pipParams)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "[PlaybackTrace][Bridge][enterPip:threw]", t)
+                    false
+                }
+            } else {
+                val result = java.util.concurrent.atomic.AtomicBoolean(false)
+                val latch = java.util.concurrent.CountDownLatch(1)
+                UiThreadUtil.runOnUiThread {
+                    try {
+                        if (!activity.isFinishing && !activity.isDestroyed && !activity.isInPictureInPictureMode) {
+                            result.set(activity.enterPictureInPictureMode(pipParams))
+                        }
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "[PlaybackTrace][Bridge][enterPip:uiThrew]", t)
+                    } finally {
+                        latch.countDown()
+                    }
+                }
+                latch.await(1500L, java.util.concurrent.TimeUnit.MILLISECONDS)
+                result.get()
+            }
+        } else {
+            enterPictureInPicture(activity, title, pct, state)
+        }
     }
 
     /**
@@ -3417,11 +3472,10 @@ class MpvBridgeModule(reactContext: ReactApplicationContext) :
         // `moveTaskToFront`, which brings the activity back into the
         // foreground (which automatically closes the PiP window) without
         // destroying the activity.
-        val bringToFront = android.content.Intent()
-        bringToFront.action = android.content.Intent.ACTION_MAIN
-        bringToFront.addCategory(android.content.Intent.CATEGORY_LAUNCHER)
-        bringToFront.flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
-            android.content.Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+        val bringToFront = android.content.Intent(activity, activity::class.java).apply {
+            flags = android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
         try {
             activity.startActivity(bringToFront)
         } catch (throwable: Throwable) {

@@ -679,8 +679,10 @@ class MediaPlaybackService : Service() {
      * `false`, because "I could not read this" must not be mistaken for
      * "this is true". A ticker's whole job is to be trustworthy.
      */
-    private fun engineFlag(name: String): Boolean =
-        engineProperty(name).equals("yes", ignoreCase = true)
+    private fun engineFlag(name: String): Boolean {
+        val raw = engineProperty(name).trim()
+        return raw.equals("true", ignoreCase = true) || raw.equals("yes", ignoreCase = true)
+    }
 
     /**
      * Push the current transport state into the session using cached or

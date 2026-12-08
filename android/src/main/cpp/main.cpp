@@ -463,13 +463,18 @@ Java_com_simba_player_mpv_MPVLib_nativeDestroy(JNIEnv *env, jclass) {
         g_eventThread = 0;
     }
 
-    if (g_surface) {
-        env->DeleteGlobalRef(g_surface);
-        g_surface = nullptr;
-    }
     clearPendingLoadRequests();
+    // Destroy mpv BEFORE releasing g_surface so the VO thread finishes
+    // tearing down before the JNI global ref to the Surface is freed.
     mpv_destroy(handle);
     g_mpv = nullptr;
+    {
+        std::lock_guard<std::mutex> surfaceLock(g_surfaceMutex);
+        if (g_surface) {
+            env->DeleteGlobalRef(g_surface);
+            g_surface = nullptr;
+        }
+    }
     LOGI("mpv instance destroyed");
 }
 
