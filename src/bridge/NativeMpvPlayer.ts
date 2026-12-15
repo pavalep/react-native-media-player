@@ -123,6 +123,22 @@ export interface Spec extends TurboModule {
   cycleTrack(type: string): void;
   setTrack(type: string, trackId: number): void;
   setTrackVisibility(trackType: string, visible: boolean): void;
+  /**
+   * Load an external subtitle file (.srt/.vtt/…) into the CURRENT file
+   * via mpv `sub-add`, auto-selecting it for display.
+   *
+   * `path` must be a plain filesystem path (copy `content://` URIs to
+   * the app cache first — mpv cannot open them). Resolves `true` when
+   * mpv accepted the file; the new `sub` track then appears in the
+   * track list — re-read it with `getTracks()`.
+   *
+   * Reject codes:
+   *   • E_INVALID_PATH       — blank path (programmer error)
+   *   • E_ENGINE_UNAVAILABLE — no libmpv handle (programmer error)
+   *   • E_SUB_ADD_FAILED     — mpv refused the file (message carries
+   *     mpv's numeric code); the video keeps playing untouched.
+   */
+  addExternalSubtitle(path: string): Promise<boolean>;
 
   // ── Chapters ───────────────────────────────────────────────────────────
   getChapters(): string;

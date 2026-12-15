@@ -979,6 +979,32 @@ describe('commands.setProperty encoding', () => {
   });
 });
 
+describe('commands.addExternalSubtitle', () => {
+  beforeEach(() => {
+    clearBridgeMocks();
+  });
+
+  it('passes the path straight to the bridge and relays its answer', async () => {
+    const { result } = await renderHook(() => usePlayer());
+    await expect(
+      result.current.commands.addExternalSubtitle('/cache/subs/ep1.srt'),
+    ).resolves.toBe(true);
+    expect(
+      NativeModules.MpvPlayerModule.addExternalSubtitle,
+    ).toHaveBeenCalledWith('/cache/subs/ep1.srt');
+  });
+
+  it('relays an mpv refusal instead of swallowing it', async () => {
+    (NativeModules.MpvPlayerModule.addExternalSubtitle as jest.Mock).mockRejectedValueOnce(
+      new Error('E_SUB_ADD_FAILED'),
+    );
+    const { result } = await renderHook(() => usePlayer());
+    await expect(
+      result.current.commands.addExternalSubtitle('/cache/subs/bad.srt'),
+    ).rejects.toThrow('E_SUB_ADD_FAILED');
+  });
+});
+
 describe('commands that route through setProperty', () => {
   beforeEach(() => {
     clearBridgeMocks();

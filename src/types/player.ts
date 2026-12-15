@@ -290,6 +290,14 @@ export interface PlayerCommands {
    * via a negative id.
    */
   setTrack(type: 'video' | 'audio' | 'sub', trackId: number): void;
+  /**
+   * Load an external subtitle file (.srt/.vtt/…) into the current file
+   * via mpv `sub-add`, auto-selecting it for display. Resolves `true`
+   * when mpv accepted the file (re-read the track list with the
+   * `tracks` state afterwards); rejects `E_SUB_ADD_FAILED` when mpv
+   * refused it, leaving playback untouched.
+   */
+  addExternalSubtitle(path: string): Promise<boolean>;
 
   // PiP
   /**
@@ -753,6 +761,10 @@ function buildCommands(): PlayerCommands {
     setTrack: (type: 'video' | 'audio' | 'sub', trackId: number) => {
       dlog('commands.setTrack(', type, ',', trackId, ')');
       getMpvPlayerModule().setTrack(type, trackId);
+    },
+    addExternalSubtitle: async (path: string) => {
+      dlog('commands.addExternalSubtitle(', path, ')');
+      return getMpvPlayerModule().addExternalSubtitle(path);
     },
 
     enterPip: (chapterTitle, progressPct) => {

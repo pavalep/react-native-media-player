@@ -1,5 +1,11 @@
 
 
+## [3.6.4] - 2026-12-15
+
+### Added
+
+- **External subtitle loading (`sub-add`).** New `addExternalSubtitle(path)` across the TurboModule spec, Kotlin bridge, JNI (`mpv_command sub-add … select`), and `PlayerCommands`: loads an `.srt`/`.vtt` file into the current video and auto-selects it. Size (`sub-font-size`) and position (`sub-pos`) stay on the existing `setProperty` path, and embedded tracks stay on `setTrack('sub', …)`. A refused file rejects with `E_SUB_ADD_FAILED` (mpv's numeric code in the message) and never trips the playback error UI — the video keeps playing untouched.
+
 ## [3.6.2] - 2026-12-03
 
 ### Fixed

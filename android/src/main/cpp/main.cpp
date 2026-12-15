@@ -757,6 +757,29 @@ Java_com_simba_player_mpv_MPVLib_nativeSeekRelative(
     runMpvCommand(mpv, args, "seek", detail);
 }
 
+extern "C" JNIEXPORT jint JNICALL
+Java_com_simba_player_mpv_MPVLib_nativeSubAdd(
+    JNIEnv *env, jclass, jlong nativePtr, jstring path) {
+    NativeMpvReadLease lease(nativePtr);
+    if (!lease.valid()) return MPV_ERROR_UNINITIALIZED;
+    if (!path) return MPV_ERROR_INVALID_PARAMETER;
+    mpv_handle *mpv = lease.get();
+    const char *cpath = env->GetStringUTFChars(path, nullptr);
+    if (!cpath) return MPV_ERROR_NOMEM;
+    // A refused sub-add must NOT travel the player error path
+    // (reportCommandFailure): a bad subtitle file is a bad subtitle
+    // file, not a playback failure, and tripping the error overlay
+    // would punish the video for the subtitle's sins. The raw mpv
+    // result returns to Kotlin, which rejects the promise with it.
+    const char *args[] = {"sub-add", cpath, "select", nullptr};
+    const int result = mpv_command(mpv, args);
+    if (result < 0) {
+        LOGE("mpv sub-add(%s) failed: %s", cpath, mpv_error_string(result));
+    }
+    env->ReleaseStringUTFChars(path, cpath);
+    return result;
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_simba_player_mpv_MPVLib_nativeStepFrame(
     JNIEnv *env, jclass, jlong nativePtr, jint direction) {

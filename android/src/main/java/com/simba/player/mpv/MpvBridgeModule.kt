@@ -2279,6 +2279,38 @@ class MpvBridgeModule(reactContext: ReactApplicationContext) :
         // No-op: mpv handles track visibility automatically
     }
 
+    /**
+     * Load an external subtitle file (.srt/.vtt/...) into the CURRENT file
+     * via mpv `sub-add`, auto-selecting it for display.
+     *
+     * Only programmer error rejects here (blank path, no engine); an mpv
+     * refusal rejects `E_SUB_ADD_FAILED` with mpv's numeric code, and the
+     * playing video is untouched. The new `sub` track appears in the
+     * track list — re-read it with `getTracks()`.
+     */
+    @ReactMethod
+    @Override
+    override fun addExternalSubtitle(path: String, promise: Promise) {
+        ensurePtr()
+        if (path.isBlank()) {
+            promise.reject("E_INVALID_PATH", "subtitle path is blank")
+            return
+        }
+        val handle = nativePtr
+        if (handle == 0L) {
+            promise.reject("E_ENGINE_UNAVAILABLE", "libmpv instance unavailable")
+            return
+        }
+        val resolvedPath = normalizeMpvInput(resolveContentUri(path))
+        Log.i(TAG, "[PlaybackTrace][Bridge][addExternalSubtitle] path=$resolvedPath")
+        val result = MPVLib.nativeSubAdd(handle, resolvedPath)
+        if (result < 0) {
+            promise.reject("E_SUB_ADD_FAILED", "mpv refused subtitle file (code $result)")
+        } else {
+            promise.resolve(true)
+        }
+    }
+
     // ── Chapters ───────────────────────────────────────────────────────────
 
     @ReactMethod(isBlockingSynchronousMethod = true)

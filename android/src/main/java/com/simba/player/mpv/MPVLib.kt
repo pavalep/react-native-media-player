@@ -110,6 +110,17 @@ object MPVLib {
     external fun nativePlaylistShuffle(nativePtr: Long)
     external fun nativePlaylistClear(nativePtr: Long)
 
+    // ── Subtitles ──────────────────────────────────────────────────────────
+
+    /**
+     * Load an external subtitle file into the current file via mpv
+     * `sub-add`, auto-selecting it. Returns mpv's command result
+     * (0 success, negative = mpv error code). A refusal is reported
+     * through the return value — NOT the player error path — so a bad
+     * subtitle file never trips the playback error UI.
+     */
+    external fun nativeSubAdd(nativePtr: Long, path: String): Int
+
     // ── Properties ─────────────────────────────────────────────────────────
 
     external fun nativeGetProperty(nativePtr: Long, name: String): String

@@ -86,6 +86,7 @@ nativeModulesMock.default.MpvPlayerModule = {
   cycleTrack: fn(() => undefined),
   setTrack: fn(() => undefined),
   setTrackVisibility: fn(() => undefined),
+  addExternalSubtitle: fn(() => Promise.resolve(true)),
 
   // Chapters
   getChapters: fn(() => '[]'),

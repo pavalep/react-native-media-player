@@ -373,6 +373,12 @@ export interface MpvPlayerModuleBridge {
   setTrack(type: 'video' | 'audio' | 'sub', trackId: number): void;
   /** No-op; mpv manages visibility automatically. */
   setTrackVisibility(trackType: string, visible: boolean): void;
+  /**
+   * Load an external subtitle file into the current file via mpv
+   * `sub-add` (auto-selected). Resolves `true` on acceptance; rejects
+   * E_INVALID_PATH / E_ENGINE_UNAVAILABLE / E_SUB_ADD_FAILED.
+   */
+  addExternalSubtitle(path: string): Promise<boolean>;
 
   // ── Chapters ───────────────────────────────────────────────────────────
   /** Get the chapter list as a JSON string. */
@@ -734,6 +740,13 @@ const NOOP_BRIDGE: MpvPlayerModuleBridge = {
   setTrackVisibility: (_trackType: string, _visible: boolean) => {
     void _trackType;
     void _visible;
+  },
+  // No engine in jest/Storybook/web: report "not added" rather than
+  // rejecting, so subtitle UI renders its empty state instead of a
+  // red screen.
+  addExternalSubtitle: (_path: string) => {
+    void _path;
+    return Promise.resolve(false);
   },
 
   // Chapters
