@@ -68,6 +68,23 @@ react-native-media-player/
 5. **Foreground MediaService & Lockscreen Controls:**
    - `MediaPlaybackService.kt` + `MediaSessionCompat` + `NotificationArtwork.kt` must safely handle Android 13–16 foreground service restrictions, audio focus loss, and artwork decode failures without crashing the host app.
 
+### Class Structure, Inheritance & Design Patterns
+
+Keep both the TypeScript and Kotlin layers cleanly layered — never turn `MpvBridgeModule.kt` or `PlayerProvider.tsx` into a god class:
+
+1. **TurboModule & Fabric Adapter/Bridge (`src/specs/` + `src/bridge/` + `MpvBridgeModule.kt`):**
+   - `NativeMpvPlayer.Spec extends TurboModule` and `SimbaVideoViewNativeComponent.NativeProps extends ViewProps` define the strict Codegen contract.
+   - `MpvPlayerModuleBridge` (TS) and `MpvBridgeModule` (Kotlin) act as thin **Adapters** — translate/validate arguments and delegate all playback/PiP/service work to native domain singletons.
+2. **Singleton Engine & Registry (`PlaybackHost`, `MPVLib`, `MpvRenderViewRegistry`, `PlayerSurface`):**
+   - `PlaybackHost` and `MPVLib` own the single process-wide `libmpv` lifecycle.
+   - `MpvRenderView extends SurfaceView` (managed by `MpvRenderViewManager extends SimpleViewManager<MpvRenderView>`) is a pure presentation surface registered via `MpvRenderViewRegistry`.
+3. **Observer & Event Coalescing (`MPVLib.MpvEventListener`):**
+   - Native mpv property observers push structured events through `MpvErrorContract` / `PlaybackState` and coalesce `time-pos` at 4 Hz before crossing the RN bridge into split Zustand stores (`usePlayer` vs. `usePlayerProgress`).
+4. **Pure Policy & Value Objects (Kotlin `internal object`):**
+   - Isolate deterministic rules and math into stateless objects (`PipAutoEnterPolicy`, `PipSourceRect`, `ResizeMode`, `MpvFileOptions`, `MpvErrorContract`, `ArtworkPath`, `ArtworkSizing`) so they stay unit-testable and free of Android `Activity`/ReactContext coupling.
+5. **Headless Provider & Hook Composition (TypeScript):**
+   - Compose capabilities via focused hooks (`usePlayer`, `usePlayerProgress`, `usePlayerActivity`, `useOpenWithResume`, `useOpenPlaylist`) and thin providers (`<PlayerProvider>`, `<PlayerResumeProvider>`, `<SimbaPlayer>`) rather than monolithic wrapper components.
+
 ---
 
 ## 3. Native Android, `libmpv` & Packaging Gotchas (Already Solved — Do Not Relearn)
