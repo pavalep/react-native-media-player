@@ -378,6 +378,7 @@ export interface Spec extends TurboModule {
   // ── Notification permission & foreground media service ─────────────────
   requestNotificationPermission(): void;
   isNotificationActive(): boolean;
+  consumeLaunchedFromNotification(): boolean;
   startNotification(
     title: string,
     artist: string,

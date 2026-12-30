@@ -125,6 +125,13 @@ class MediaPlaybackService : Service() {
         const val EXTRA_DURATION_MS = "durationMs"
         const val EXTRA_IS_PLAYING = "isPlaying"
         /**
+         * Boolean extra attached to the notification's content Intent so the
+         * host Activity / JS layer knows the user returned by tapping the
+         * media notification (both on cold Activity recreation and on
+         * `onNewIntent` while the Activity is still alive).
+         */
+        const val EXTRA_FROM_NOTIFICATION = "simba_from_notification"
+        /**
          * Retained for wire compatibility with an already-installed
          * 1.x consumer that still puts a token in the start intent. The
          * service ignores it — it owns the session now and publishes its
@@ -233,7 +240,8 @@ class MediaPlaybackService : Service() {
             }
             if (resolvedIntent != null) {
                 return resolvedIntent.apply {
-                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                    putExtra(EXTRA_FROM_NOTIFICATION, true)
                 }
             }
 
@@ -261,7 +269,8 @@ class MediaPlaybackService : Service() {
 
             return Intent().apply {
                 setClassName(context, className)
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                putExtra(EXTRA_FROM_NOTIFICATION, true)
             }
         }
 
