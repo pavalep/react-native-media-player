@@ -2041,7 +2041,7 @@ class MpvBridgeModule(reactContext: ReactApplicationContext) :
         // reduction would persist for the rest of the process, leaving
         // every later playback with a 10 s buffer — and therefore an
         // invisible buffered band.
-        applyCacheWindow(baseCacheWindowSecs, "new load")
+        applyCacheWindow(tierBaseCacheWindowSecs(), "new load")
         val resolvedPath = normalizeMpvInput(resolveContentUri(path))
         Log.i(TAG, "[PlaybackTrace][Bridge][loadFile] requested=$path resolved=$resolvedPath ptr=$nativePtr")
         com.simba.player.PlaybackPowerAndFocusManager.requestPlaybackFocus(reactApplicationContext)
@@ -2071,7 +2071,7 @@ class MpvBridgeModule(reactContext: ReactApplicationContext) :
     @Override
     override fun loadFileWithHeaders(path: String, headersJson: String) {
         ensurePtr()
-        applyCacheWindow(baseCacheWindowSecs, "new load")
+        applyCacheWindow(tierBaseCacheWindowSecs(), "new load")
         val resolvedPath = normalizeMpvInput(resolveContentUri(path))
         val options = MpvFileOptions.buildLoadFileOptions(MpvFileOptions.parseHeaders(headersJson))
         Log.i(
@@ -2100,7 +2100,7 @@ class MpvBridgeModule(reactContext: ReactApplicationContext) :
         ensurePtr()
         // Same reasoning as `loadFile`: a new file restores the full
         // prefetch window after any memory-pressure trim.
-        applyCacheWindow(baseCacheWindowSecs, "new load")
+        applyCacheWindow(tierBaseCacheWindowSecs(), "new load")
         if (requestId.isBlank()) {
             loadFile(path)
             return
@@ -2827,6 +2827,24 @@ class MpvBridgeModule(reactContext: ReactApplicationContext) :
      * 2026-10-20: track 690 px, band 16 px, thumb half-width 21 px).
      */
     private val baseCacheWindowSecs = 300
+
+    /**
+     * Respects the hardware profile tier (Low=60s, Mid=180s, High=300s) so
+     * loading a new stream never overwrites Low/Mid RAM demuxer ceilings.
+     */
+    private fun tierBaseCacheWindowSecs(): Int {
+        if (nativePtr == 0L) return baseCacheWindowSecs
+        return try {
+            val raw = MPVLib.nativeGetHardwareProfile(nativePtr).lowercase()
+            when {
+                raw.contains("\"low\"") || raw.contains("battery-saver") -> 60
+                raw.contains("\"mid\"") || raw.contains("balanced") -> 180
+                else -> baseCacheWindowSecs
+            }
+        } catch (_: Exception) {
+            baseCacheWindowSecs
+        }
+    }
 
     /**
      * Apply a cache / prefetch window to BOTH mpv options that govern it.
