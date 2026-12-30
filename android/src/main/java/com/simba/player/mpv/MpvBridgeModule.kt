@@ -1629,7 +1629,15 @@ class MpvBridgeModule(reactContext: ReactApplicationContext) :
     override fun play() {
         ensurePtr()
         Log.i(TAG, "[PlaybackTrace][Bridge][play] ptr=$nativePtr")
+        val focusResult = com.simba.player.PlaybackPowerAndFocusManager.requestPlaybackFocus(
+            reactApplicationContext,
+        )
+        if (focusResult != android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            Log.i(TAG, "[PlaybackTrace][Bridge][play] audio focus not granted yet (result=$focusResult); deferring nativePlay")
+            return
+        }
         MPVLib.nativePlay(nativePtr)
+        com.simba.player.MediaPlaybackService.publishState(playing = true)
         Log.i(TAG, "[PlaybackTrace][Bridge][play] nativePlay returned")
         // The PiP action's icon is state-driven, so the committed params
         // have to follow the playback state.
@@ -1642,6 +1650,8 @@ class MpvBridgeModule(reactContext: ReactApplicationContext) :
         ensurePtr()
         Log.i(TAG, "[PlaybackTrace][Bridge][pause] ptr=$nativePtr")
         MPVLib.nativePause(nativePtr)
+        com.simba.player.PlaybackPowerAndFocusManager.onPlaybackPaused()
+        com.simba.player.MediaPlaybackService.publishState(playing = false)
         Log.i(TAG, "[PlaybackTrace][Bridge][pause] nativePause returned")
         // The PiP action's icon is state-driven, so the committed params
         // have to follow the playback state.
@@ -1654,6 +1664,7 @@ class MpvBridgeModule(reactContext: ReactApplicationContext) :
         ensurePtr()
         Log.i(TAG, "[PlaybackTrace][Bridge][stop] ptr=$nativePtr")
         MPVLib.nativeStop(nativePtr)
+        com.simba.player.PlaybackPowerAndFocusManager.release()
         // A stopped session has no media, so the entry is refused: the
         // library must not throw the user into a PiP window of a stopped
         // session. The platform's own auto-enter switch is not armed at
@@ -1665,10 +1676,16 @@ class MpvBridgeModule(reactContext: ReactApplicationContext) :
     @Override
     override fun togglePlayPause() {
         ensurePtr()
-        MPVLib.nativeTogglePlayPause(nativePtr)
-        // The PiP action's icon is state-driven, so the committed params
-        // have to follow the playback state.
-        onPlaybackStateChanged()
+        val pausedStr = try {
+            MPVLib.nativeGetProperty(nativePtr, "pause").trim().trim('"').lowercase()
+        } catch (_: Exception) {
+            ""
+        }
+        if (pausedStr == "true" || pausedStr == "yes") {
+            play()
+        } else {
+            pause()
+        }
     }
 
     @ReactMethod
@@ -2027,6 +2044,7 @@ class MpvBridgeModule(reactContext: ReactApplicationContext) :
         applyCacheWindow(baseCacheWindowSecs, "new load")
         val resolvedPath = normalizeMpvInput(resolveContentUri(path))
         Log.i(TAG, "[PlaybackTrace][Bridge][loadFile] requested=$path resolved=$resolvedPath ptr=$nativePtr")
+        com.simba.player.PlaybackPowerAndFocusManager.requestPlaybackFocus(reactApplicationContext)
         emitLoadRequested(path)
         try {
             MPVLib.nativeLoadFile(nativePtr, resolvedPath)
@@ -2061,6 +2079,7 @@ class MpvBridgeModule(reactContext: ReactApplicationContext) :
             "[PlaybackTrace][Bridge][loadFileWithHeaders] requested=$path resolved=$resolvedPath " +
                 "ptr=$nativePtr options=${if (options == null) "none" else "present"}"
         )
+        com.simba.player.PlaybackPowerAndFocusManager.requestPlaybackFocus(reactApplicationContext)
         emitLoadRequested(path)
         try {
             if (options == null) {
@@ -2088,6 +2107,7 @@ class MpvBridgeModule(reactContext: ReactApplicationContext) :
         }
         val resolvedPath = normalizeMpvInput(resolveContentUri(path))
         Log.i(TAG, "[PlaybackTrace][Bridge][loadFileWithRequestId] requested=$path resolved=$resolvedPath requestId=$requestId ptr=$nativePtr")
+        com.simba.player.PlaybackPowerAndFocusManager.requestPlaybackFocus(reactApplicationContext)
         emitLoadRequested(path)
         try {
             MPVLib.nativeLoadFileWithRequestId(nativePtr, resolvedPath, requestId)
