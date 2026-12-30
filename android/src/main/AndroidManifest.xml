@@ -15,6 +15,9 @@
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- Required for screen-off Doze streaming (PARTIAL_WAKE_LOCK held only while actively playing). -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
     <!--
         MediaPlaybackService: persistent foreground service that
         hosts the media-style notification for PlayerActivity. The

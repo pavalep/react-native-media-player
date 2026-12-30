@@ -354,6 +354,17 @@ static jlong nativeCreateInternal(
     mpv_set_option_string(mpv, "pause", "no");
     mpv_set_option_string(mpv, "demuxer-termination-timeout", "10");
     mpv_set_option_string(mpv, "prefetch-playlist", "yes");
+    // Resilient network handoff (v3.7.0): auto-reconnect HTTP/HLS/radio streams
+    // across Wi-Fi <-> 4G/5G transitions instead of freezing silently.
+    mpv_set_option_string(mpv, "network-timeout", "15");
+    mpv_set_option_string(
+        mpv,
+        "stream-lavf-o",
+        "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
+    mpv_set_option_string(
+        mpv,
+        "demuxer-lavf-o",
+        "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
 
     LOGI("[PlaybackTrace][Native][create] mpv_create succeeded handle=%p", mpv);
     g_mpv = mpv;
