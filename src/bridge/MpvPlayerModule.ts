@@ -153,7 +153,8 @@ export type PlayerEventName =
   | 'onPipModeChanged'
   | 'onPipPlayPause'
   | 'onPipExpand'
-  | 'onPipClose';
+  | 'onPipClose'
+  | 'onNotificationTapped';
 
 /** Typed payload map for each event. */
 export interface PlayerEventPayloads {
@@ -212,6 +213,7 @@ export interface PlayerEventPayloads {
   onPipPlayPause: Record<string, never>;
   onPipExpand: Record<string, never>;
   onPipClose: Record<string, never>;
+  onNotificationTapped: Record<string, never>;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -603,6 +605,11 @@ export interface MpvPlayerModuleBridge {
   requestNotificationPermission(): void;
   /** Returns true when the `MediaPlaybackService` foreground notification is active. */
   isNotificationActive(): boolean;
+  /**
+   * One-shot check for whether the current Activity was launched/recreated
+   * from the media notification (`simba_from_notification` intent extra).
+   */
+  consumeLaunchedFromNotification(): boolean;
   /** Start the foreground MediaPlaybackService notification for audio or video playback. */
   startNotification(
     title: string,
@@ -897,6 +904,7 @@ const NOOP_BRIDGE: MpvPlayerModuleBridge = {
   // Notification
   requestNotificationPermission: () => {},
   isNotificationActive: () => false,
+  consumeLaunchedFromNotification: () => false,
   startNotification: () => {},
   updateNotification: () => {},
   stopNotification: () => {},

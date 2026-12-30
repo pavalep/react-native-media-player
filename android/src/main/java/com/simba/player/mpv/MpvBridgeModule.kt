@@ -2925,9 +2925,30 @@ class MpvBridgeModule(reactContext: ReactApplicationContext) :
         // for the lifetime of this module instance.
     }
 
+    private val notificationActivityEventListener =
+        object : com.facebook.react.bridge.BaseActivityEventListener() {
+            override fun onNewIntent(intent: android.content.Intent?) {
+                if (
+                    intent != null &&
+                    intent.getBooleanExtra(
+                        com.simba.player.MediaPlaybackService.EXTRA_FROM_NOTIFICATION,
+                        false,
+                    )
+                ) {
+                    intent.removeExtra(com.simba.player.MediaPlaybackService.EXTRA_FROM_NOTIFICATION)
+                    try {
+                        eventEmitter.emit("onNotificationTapped", Arguments.createMap())
+                    } catch (e: Exception) {
+                        Log.w(TAG, "onNotificationTapped emit failed: ${e.message}")
+                    }
+                }
+            }
+        }
+
     override fun initialize() {
         super.initialize()
         MPVLib.addListener(mpvListener)
+        reactApplicationContext.addActivityEventListener(notificationActivityEventListener)
         // Register the memory-pressure callback so `onTrimMemory` /
         // `onLowMemory` are actually reached by the platform.
         reactApplicationContext.registerComponentCallbacks(this)
@@ -2946,6 +2967,7 @@ class MpvBridgeModule(reactContext: ReactApplicationContext) :
     override fun onCatalystInstanceDestroy() {
         destroy()
         MPVLib.removeListener(mpvListener)
+        reactApplicationContext.removeActivityEventListener(notificationActivityEventListener)
         reactApplicationContext.unregisterComponentCallbacks(this)
         // Phase 36: clear the static ReactApplicationContext reference so the
         // bridge context can be reclaimed. Companion-level static fields hold
@@ -3643,6 +3665,28 @@ class MpvBridgeModule(reactContext: ReactApplicationContext) :
     @Override
     override fun isNotificationActive(): Boolean {
         return com.simba.player.MediaPlaybackService.isRunning()
+    }
+
+    /**
+     * One-shot check for whether the current Activity was launched (or
+     * recreated after OS memory reclamation) from the media notification.
+     * Clears the intent extra on read so subsequent JS reloads do not
+     * re-trigger player navigation.
+     */
+    @ReactMethod(isBlockingSynchronousMethod = true)
+    @Override
+    override fun consumeLaunchedFromNotification(): Boolean {
+        val intent = getCurrentActivity()?.intent ?: return false
+        if (
+            !intent.getBooleanExtra(
+                com.simba.player.MediaPlaybackService.EXTRA_FROM_NOTIFICATION,
+                false,
+            )
+        ) {
+            return false
+        }
+        intent.removeExtra(com.simba.player.MediaPlaybackService.EXTRA_FROM_NOTIFICATION)
+        return true
     }
 
     /**

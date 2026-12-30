@@ -1,5 +1,15 @@
 
 
+## [3.6.5] - 2026-12-30
+
+### Added
+
+- **Notification-tap rehydration signal (`simba_from_notification`, `consumeLaunchedFromNotification`, `onNotificationTapped`).** `MediaPlaybackService.hostActivityIntent()` now attaches the boolean extra `simba_from_notification = true`. On cold Activity recreation after OS memory reclamation, JS can call the one-shot `consumeLaunchedFromNotification()` sync method on `MpvPlayerModule` to detect a notification launch and open the full player. While the Activity is already alive, `MpvBridgeModule`'s `ActivityEventListener.onNewIntent` consumes the extra and emits `onNotificationTapped` to JS.
+
+### Fixed
+
+- **Preserve Activity navigation stack on notification tap:** Switched `MediaPlaybackService.hostActivityIntent()` from `FLAG_ACTIVITY_CLEAR_TOP` to `FLAG_ACTIVITY_SINGLE_TOP | FLAG_ACTIVITY_REORDER_TO_FRONT` so tapping the media notification brings the host Activity forward without clearing intermediate Activities.
+
 ## [3.6.4] - 2026-12-15
 
 ### Added
