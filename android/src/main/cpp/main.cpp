@@ -365,6 +365,12 @@ static jlong nativeCreateInternal(
         mpv,
         "demuxer-lavf-o",
         "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
+    // Anti-stutter slow-network buffering + ReplayGain + pitch-corrected speed (v3.7.2).
+    mpv_set_option_string(mpv, "cache-pause", "yes");
+    mpv_set_option_string(mpv, "cache-pause-initial", "yes");
+    mpv_set_option_string(mpv, "cache-pause-wait", "3");
+    mpv_set_option_string(mpv, "replaygain", "track");
+    mpv_set_option_string(mpv, "audio-pitch-correction", "yes");
 
     LOGI("[PlaybackTrace][Native][create] mpv_create succeeded handle=%p", mpv);
     g_mpv = mpv;

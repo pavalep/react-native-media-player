@@ -1,5 +1,16 @@
 
 
+## [3.7.2] - 2026-12-30
+
+### Added
+
+- **Anti-Stutter Slow-Network Buffering (`main.cpp`):** Explicitly configures `cache-pause=yes`, `cache-pause-initial=yes`, and `cache-pause-wait=3` so slow/unstable connections buffer cleanly before resuming instead of stutter-looping.
+- **ReplayGain & Explicit Pitch Correction (`main.cpp`):** Enables `replaygain=track` (honoring embedded ReplayGain tags in local music libraries) and explicit `audio-pitch-correction=yes` for crisp 1.5x/2x speech.
+
+### Fixed
+
+- **Respect Hardware Tier Cache Ceilings (`MpvBridgeModule.kt`):** Replaced hardcoded `300s` cache window override on every `loadFile*()` with `tierBaseCacheWindowSecs()` (`Low=60s`, `Mid=180s`, `High=300s`), preserving Low/Mid RAM device ceilings.
+
 ## [3.7.1] - 2026-12-30
 
 ### Fixed
