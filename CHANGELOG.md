@@ -1,5 +1,15 @@
 
 
+## [3.7.1] - 2026-12-30
+
+### Fixed
+
+- **Process-level Audio Focus for Spotify/YouTube Interop (`PlaybackPowerAndFocusManager` + `MpvBridgeModule`):**
+  - Promoted `PlaybackPowerAndFocusManager` to a process-level singleton paired with `PlaybackHost` so audio focus works across all playback paths (video `loadFile*()`, JS UI `play()`/`togglePlayPause()`, lock-screen controls, and even when `POST_NOTIFICATIONS` is denied).
+  - Requests `AUDIOFOCUS_GAIN` synchronously right before `MPVLib.nativePlay` and `loadFile*()` so Spotify/YouTube pauses immediately before Simba emits audio — including when resuming from pause.
+  - Enabled `setAcceptsDelayedFocusGain(true)` so tapping Play during an active phone call defers playback until `AUDIOFOCUS_GAIN` arrives instead of playing over the call.
+  - `MediaPlaybackService.publishState()` now keeps the foreground state and progress ticker in sync when `MpvBridgeModule.play()`/`pause()` is invoked from JS UI.
+
 ## [3.7.0] - 2026-12-30
 
 ### Added

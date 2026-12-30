@@ -170,7 +170,18 @@ class MediaPlaybackService : Service() {
             playing: Boolean,
             state: Int = if (playing) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED,
         ) {
-            instance?.publishPlaybackState(playing, state)
+            val svc = instance ?: return
+            svc.tickerHandler.post {
+                if (instance !== svc) return@post
+                svc.publishPlaybackState(playing, state)
+                if (playing) {
+                    svc.ensureForeground()
+                    svc.startTicker()
+                } else {
+                    svc.detachForegroundForSwipeDismiss()
+                    svc.stopTicker("state paused")
+                }
+            }
         }
 
         /** Publish metadata to the session and refresh the notification. */
@@ -360,8 +371,6 @@ class MediaPlaybackService : Service() {
     private val tickerHandler = Handler(Looper.getMainLooper())
     private var tickerRunning = false
     private val tickerProbeInFlight = AtomicBoolean(false)
-    private var preDuckVolume: Double = 100.0
-    private lateinit var powerAndFocusManager: PlaybackPowerAndFocusManager
 
     /**
      * Dedicated single-thread executor for all synchronous `libmpv` JNI calls
@@ -496,34 +505,6 @@ class MediaPlaybackService : Service() {
         notificationManager = getSystemService(NotificationManager::class.java)
         createNotificationChannel()
         notificationArtwork = NotificationArtwork(resources)
-        powerAndFocusManager = PlaybackPowerAndFocusManager(
-            context = this,
-            onPauseRequested = {
-                commandAsync("focus/noisy-pause") { handle -> MPVLib.nativePause(handle) }
-                publishPlaybackState(playing = false)
-                detachForegroundForSwipeDismiss()
-                stopTicker("audio focus / noisy pause")
-            },
-            onResumeRequested = {
-                commandAsync("focus-resume") { handle -> MPVLib.nativePlay(handle) }
-                publishPlaybackState(playing = true)
-                ensureForeground()
-                startTicker()
-            },
-            onDuckRequested = { ducked ->
-                commandAsync(if (ducked) "focus-duck" else "focus-unduck") { handle ->
-                    if (ducked) {
-                        val currentVol = MPVLib.nativeGetVolume(handle)
-                        if (currentVol > 0.0) {
-                            preDuckVolume = currentVol
-                        }
-                        MPVLib.nativeSetVolume(handle, (preDuckVolume * 0.2).coerceAtLeast(5.0))
-                    } else {
-                        MPVLib.nativeSetVolume(handle, preDuckVolume.coerceIn(0.0, 150.0))
-                    }
-                }
-            },
-        )
         createMediaSession()
         Log.i(TAG, "MediaPlaybackService created (session owned by service)")
     }
@@ -557,7 +538,7 @@ class MediaPlaybackService : Service() {
         // onDestroy. Doing it in an Activity's is what tied the session's
         // lifetime to a window.
         stopTicker("service destroyed")
-        if (::powerAndFocusManager.isInitialized) powerAndFocusManager.release()
+        PlaybackPowerAndFocusManager.release()
         engineExecutor.shutdown()
         if (::notificationArtwork.isInitialized) notificationArtwork.release()
         releaseMediaSession()
@@ -796,12 +777,10 @@ class MediaPlaybackService : Service() {
         }
         val wasPlaying = isCurrentlyPlaying
         isCurrentlyPlaying = playing
-        if (::powerAndFocusManager.isInitialized) {
-            if (playing && !wasPlaying) {
-                powerAndFocusManager.onPlaybackStarted()
-            } else if (!playing && wasPlaying) {
-                powerAndFocusManager.onPlaybackPaused()
-            }
+        if (playing && !wasPlaying) {
+            PlaybackPowerAndFocusManager.requestPlaybackFocus(this)
+        } else if (!playing && wasPlaying) {
+            PlaybackPowerAndFocusManager.onPlaybackPaused()
         }
 
         // Publish METADATA_KEY_DURATION as soon as libmpv learns the real
@@ -904,10 +883,10 @@ class MediaPlaybackService : Service() {
         // Promote first, then immediately detach if paused so swipe-dismiss works.
         ensureForeground()
         if (isCurrentlyPlaying) {
-            if (::powerAndFocusManager.isInitialized) powerAndFocusManager.onPlaybackStarted()
+            PlaybackPowerAndFocusManager.requestPlaybackFocus(this)
         } else {
             detachForegroundForSwipeDismiss()
-            if (::powerAndFocusManager.isInitialized) powerAndFocusManager.onPlaybackPaused()
+            PlaybackPowerAndFocusManager.onPlaybackPaused()
         }
         // Phase C: the engine has already been handed the file by the
         // caller before this intent was built, so the ticker starts
@@ -930,10 +909,10 @@ class MediaPlaybackService : Service() {
         extras.getBoolean(EXTRA_IS_PLAYING, isCurrentlyPlaying)?.also { isCurrentlyPlaying = it }
         if (isCurrentlyPlaying) {
             ensureForeground()
-            if (::powerAndFocusManager.isInitialized) powerAndFocusManager.onPlaybackStarted()
+            PlaybackPowerAndFocusManager.requestPlaybackFocus(this)
         } else {
             detachForegroundForSwipeDismiss()
-            if (::powerAndFocusManager.isInitialized) powerAndFocusManager.onPlaybackPaused()
+            PlaybackPowerAndFocusManager.onPlaybackPaused()
         }
         Log.d(TAG, "Media playback updated: position=$currentPosition playing=$isCurrentlyPlaying")
     }
@@ -941,7 +920,7 @@ class MediaPlaybackService : Service() {
     private fun handleStop() {
         stopTicker("stop command")
         isCurrentlyPlaying = false
-        if (::powerAndFocusManager.isInitialized) powerAndFocusManager.release()
+        PlaybackPowerAndFocusManager.release()
         commandAsync("notification-stop") { handle ->
             MPVLib.nativeStop(handle)
         }
