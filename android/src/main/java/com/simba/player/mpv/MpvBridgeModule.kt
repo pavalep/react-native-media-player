@@ -2927,9 +2927,8 @@ class MpvBridgeModule(reactContext: ReactApplicationContext) :
 
     private val notificationActivityEventListener =
         object : com.facebook.react.bridge.BaseActivityEventListener() {
-            override fun onNewIntent(intent: android.content.Intent?) {
+            override fun onNewIntent(intent: android.content.Intent) {
                 if (
-                    intent != null &&
                     intent.getBooleanExtra(
                         com.simba.player.MediaPlaybackService.EXTRA_FROM_NOTIFICATION,
                         false,
