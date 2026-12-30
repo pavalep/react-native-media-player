@@ -1,5 +1,23 @@
 
 
+## [3.7.0] - 2026-12-30
+
+### Added
+
+- **Audio Focus & Ducking (`PlaybackPowerAndFocusManager`):** Requests `AUDIOFOCUS_GAIN` (`USAGE_MEDIA` / `CONTENT_TYPE_MUSIC`), pauses cleanly on `AUDIOFOCUS_LOSS`, pauses and auto-resumes after `AUDIOFOCUS_LOSS_TRANSIENT` (phone calls, voice notes), ducks mpv volume to 20% on `AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK` (navigation prompts) and restores on regain, and abandons focus on pause/stop.
+- **Auto-Pause on Headphone / Bluetooth Disconnect (`ACTION_AUDIO_BECOMING_NOISY`):** Dynamically registers a noisy-audio receiver while playing so unplugging headphones or disconnecting Bluetooth pauses playback immediately instead of blasting the speaker.
+- **Screen-Off Doze Streaming Locks (`WAKE_LOCK` + `WifiLock`):** Declares `android.permission.WAKE_LOCK` in the library manifest and acquires `PARTIAL_WAKE_LOCK` (with 4-hour safety ceiling) + `WifiLock` strictly while playing, releasing immediately on pause/stop/destroy.
+- **Resilient Network Reconnect (`main.cpp`):** Configures `network-timeout=15` and `stream-lavf-o` / `demuxer-lavf-o` (`reconnect=1,reconnect_streamed=1,reconnect_delay_max=5`) on `mpv_handle` so HTTP/HLS/radio streams recover cleanly across Wi-Fi ↔ 4G/5G handoffs.
+- **MediaSession Fast-Forward / Rewind (`+10s` / `-10s`):** Implemented `onFastForward` / `onRewind` and advertised `ACTION_FAST_FORWARD | ACTION_REWIND` on `PlaybackStateCompat`.
+
+### Fixed
+
+- **Preserve live `libmpv` across React context teardown (`MpvBridgeModule.onCatalystInstanceDestroy`):** Guards `destroy()` with `if (!MediaPlaybackService.isRunning())` so Activity/JS reloads no longer kill active foreground playback or leave frozen zombie notifications.
+- **Android 12–15 Foreground Service Crash Prevention:**
+  - `MediaPlaybackService.handleStart()` now always calls `ensureForeground()` first before detaching for swipe-dismiss when `autoPlay=false` (prevents `ForegroundServiceDidNotStartInTimeException`).
+  - `MpvBridgeModule.startAudioPlayback()` and `startNotification()` now update `MediaPlaybackService` in-process via `publishMetadata()`/`publishState()` when the service is already running (prevents `ForegroundServiceStartNotAllowedException` during background auto-advance).
+- **Eliminate Spurious `MPV_ERROR_COMMAND` on Lockscreen/BT Skip:** `onSkipToNext()` / `onSkipToPrevious()` now call `MPVLib.nativePlaylistNext/Prev` only when `playlist-count > 1`, preventing spurious errors for JS-managed queues.
+
 ## [3.6.5] - 2026-12-30
 
 ### Added

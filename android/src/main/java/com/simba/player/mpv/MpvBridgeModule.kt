@@ -2964,7 +2964,15 @@ class MpvBridgeModule(reactContext: ReactApplicationContext) :
     }
 
     override fun onCatalystInstanceDestroy() {
-        destroy()
+        // v3.7.0: Never tear down the process-global libmpv engine while the
+        // foreground MediaPlaybackService is actively owning playback — doing
+        // so killed background audio/video on Activity recreation and left a
+        // frozen zombie notification in the shade.
+        if (!com.simba.player.MediaPlaybackService.isRunning()) {
+            destroy()
+        } else {
+            Log.i(TAG, "onCatalystInstanceDestroy: preserving live libmpv while MediaPlaybackService is running")
+        }
         MPVLib.removeListener(mpvListener)
         reactApplicationContext.removeActivityEventListener(notificationActivityEventListener)
         reactApplicationContext.unregisterComponentCallbacks(this)
@@ -3089,35 +3097,48 @@ class MpvBridgeModule(reactContext: ReactApplicationContext) :
         }
 
         val title = optString(options, "title")?.takeIf { it.isNotBlank() } ?: uri
-        val intent = android.content.Intent(
-            reactApplicationContext,
-            com.simba.player.MediaPlaybackService::class.java,
-        ).apply {
-            action = com.simba.player.MediaPlaybackService.ACTION_START
-            putExtra(com.simba.player.MediaPlaybackService.EXTRA_TITLE, title)
-            putExtra(com.simba.player.MediaPlaybackService.EXTRA_ARTIST, optString(options, "artist").orEmpty())
-            putExtra(com.simba.player.MediaPlaybackService.EXTRA_ALBUM, optString(options, "album").orEmpty())
-            putExtra(com.simba.player.MediaPlaybackService.EXTRA_ARTWORK_PATH, optString(options, "artworkPath").orEmpty())
-            putExtra(com.simba.player.MediaPlaybackService.EXTRA_POSITION_MS, startPositionMs.toLong())
-            putExtra(com.simba.player.MediaPlaybackService.EXTRA_DURATION_MS, 0L)
-            putExtra(com.simba.player.MediaPlaybackService.EXTRA_IS_PLAYING, autoPlay)
-        }
+        if (com.simba.player.MediaPlaybackService.isRunning()) {
+            // Service is already alive in foreground — update in-process to
+            // avoid ForegroundServiceStartNotAllowedException on Android 12-15
+            // when auto-advancing tracks while the app is backgrounded.
+            com.simba.player.MediaPlaybackService.publishMetadata(
+                title = title,
+                artist = optString(options, "artist").orEmpty(),
+                album = optString(options, "album").orEmpty(),
+                artworkPath = optString(options, "artworkPath").orEmpty(),
+            )
+            com.simba.player.MediaPlaybackService.publishState(playing = autoPlay)
+        } else {
+            val intent = android.content.Intent(
+                reactApplicationContext,
+                com.simba.player.MediaPlaybackService::class.java,
+            ).apply {
+                action = com.simba.player.MediaPlaybackService.ACTION_START
+                putExtra(com.simba.player.MediaPlaybackService.EXTRA_TITLE, title)
+                putExtra(com.simba.player.MediaPlaybackService.EXTRA_ARTIST, optString(options, "artist").orEmpty())
+                putExtra(com.simba.player.MediaPlaybackService.EXTRA_ALBUM, optString(options, "album").orEmpty())
+                putExtra(com.simba.player.MediaPlaybackService.EXTRA_ARTWORK_PATH, optString(options, "artworkPath").orEmpty())
+                putExtra(com.simba.player.MediaPlaybackService.EXTRA_POSITION_MS, startPositionMs.toLong())
+                putExtra(com.simba.player.MediaPlaybackService.EXTRA_DURATION_MS, 0L)
+                putExtra(com.simba.player.MediaPlaybackService.EXTRA_IS_PLAYING, autoPlay)
+            }
 
-        try {
-            // startForegroundService, not startService: the service calls
-            // startForeground in its onStartCommand, and Android 8+
-            // throws ForegroundServiceDidNotStartInTimeException if it
-            // was started as a background service instead.
-            androidx.core.content.ContextCompat.startForegroundService(reactApplicationContext, intent)
-        } catch (e: Throwable) {
-            // Background-start restrictions, or a missing
-            // FOREGROUND_SERVICE permission / service declaration.
-            // Named loudly: this is the case where audio is loaded and
-            // playing with no notification and no media keys, and a
-            // silent failure here is how that gets shipped.
-            Log.e(TAG, "[PlaybackTrace][Bridge][startAudioPlayback] startForegroundService failed", e)
-            promise.reject("E_START_SERVICE_FAILED", e.message ?: "could not start MediaPlaybackService", e)
-            return
+            try {
+                // startForegroundService, not startService: the service calls
+                // startForeground in its onStartCommand, and Android 8+
+                // throws ForegroundServiceDidNotStartInTimeException if it
+                // was started as a background service instead.
+                androidx.core.content.ContextCompat.startForegroundService(reactApplicationContext, intent)
+            } catch (e: Throwable) {
+                // Background-start restrictions, or a missing
+                // FOREGROUND_SERVICE permission / service declaration.
+                // Named loudly: this is the case where audio is loaded and
+                // playing with no notification and no media keys, and a
+                // silent failure here is how that gets shipped.
+                Log.e(TAG, "[PlaybackTrace][Bridge][startAudioPlayback] startForegroundService failed", e)
+                promise.reject("E_START_SERVICE_FAILED", e.message ?: "could not start MediaPlaybackService", e)
+                return
+            }
         }
 
         Log.i(
@@ -3590,6 +3611,16 @@ class MpvBridgeModule(reactContext: ReactApplicationContext) :
         position: Double,
         duration: Double,
     ) {
+        if (com.simba.player.MediaPlaybackService.isRunning()) {
+            com.simba.player.MediaPlaybackService.publishMetadata(
+                title = title,
+                artist = artist,
+                album = album,
+                artworkPath = artworkPath,
+            )
+            com.simba.player.MediaPlaybackService.publishState(playing = true)
+            return
+        }
         val intent = Intent(reactApplicationContext, com.simba.player.MediaPlaybackService::class.java).apply {
             action = com.simba.player.MediaPlaybackService.ACTION_START
             putExtra(com.simba.player.MediaPlaybackService.EXTRA_TITLE, title)
