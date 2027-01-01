@@ -17,8 +17,11 @@ import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.simba.player.mpv.MPVLib
 import com.simba.player.mpv.MpvBridgeModule
+import com.simba.player.mpv.MpvEngineBootstrap
+import com.simba.player.mpv.MpvFileOptions
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -103,6 +106,7 @@ class MediaPlaybackService : Service() {
 
         // Intent actions
         const val ACTION_START = "com.simba.player.MEDIA_PLAYBACK_START"
+        const val ACTION_START_HEADLESS = "com.simba.player.MEDIA_PLAYBACK_START_HEADLESS"
         const val ACTION_UPDATE = "com.simba.player.MEDIA_PLAYBACK_UPDATE"
         const val ACTION_STOP = "com.simba.player.MEDIA_PLAYBACK_STOP"
 
@@ -124,6 +128,9 @@ class MediaPlaybackService : Service() {
         const val EXTRA_POSITION_MS = "positionMs"
         const val EXTRA_DURATION_MS = "durationMs"
         const val EXTRA_IS_PLAYING = "isPlaying"
+        const val EXTRA_STREAM_URL = "streamUrl"
+        const val EXTRA_START_POSITION_MS = "startPositionMs"
+        const val EXTRA_HEADERS_JSON = "headersJson"
         /**
          * Boolean extra attached to the notification's content Intent so the
          * host Activity / JS layer knows the user returned by tapping the
@@ -157,6 +164,45 @@ class MediaPlaybackService : Service() {
         private var instance: MediaPlaybackService? = null
 
         fun isRunning(): Boolean = isRunning
+
+        /**
+         * Starts background audio playback headlessly (without launching any
+         * Activity or React Native UI). Safe to call from a Home Screen Widget
+         * PendingIntent / BroadcastReceiver on Android 12+ (`mediaPlayback` FGS).
+         */
+        fun startHeadlessAudio(
+            context: Context,
+            streamUrl: String,
+            title: String,
+            artist: String = "",
+            album: String = "",
+            artworkPath: String = "",
+            startPositionMs: Long = 0L,
+            durationMs: Long = 0L,
+            headersJson: String = "",
+        ): Boolean {
+            if (streamUrl.isBlank()) return false
+            return try {
+                val intent = Intent(context.applicationContext, MediaPlaybackService::class.java).apply {
+                    action = ACTION_START_HEADLESS
+                    putExtra(EXTRA_STREAM_URL, streamUrl)
+                    putExtra(EXTRA_TITLE, title)
+                    putExtra(EXTRA_ARTIST, artist)
+                    putExtra(EXTRA_ALBUM, album)
+                    putExtra(EXTRA_ARTWORK_PATH, artworkPath)
+                    putExtra(EXTRA_START_POSITION_MS, startPositionMs.coerceAtLeast(0L))
+                    putExtra(EXTRA_DURATION_MS, durationMs.coerceAtLeast(0L))
+                    if (headersJson.isNotBlank()) {
+                        putExtra(EXTRA_HEADERS_JSON, headersJson)
+                    }
+                }
+                ContextCompat.startForegroundService(context.applicationContext, intent)
+                true
+            } catch (e: Exception) {
+                Log.w(TAG, "startHeadlessAudio failed: ${e.message}", e)
+                false
+            }
+        }
 
         /**
          * Publish a playback state to the session, if the service is up.
@@ -511,6 +557,7 @@ class MediaPlaybackService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
+            ACTION_START_HEADLESS -> handleStartHeadless(intent)
             ACTION_UPDATE -> handleUpdate(intent)
             ACTION_STOP -> handleStop()
             else -> handleStart(intent)
@@ -866,6 +913,75 @@ class MediaPlaybackService : Service() {
     }
 
     // ── Action Handlers ────────────────────────────────────────────────────
+
+    private fun handleStartHeadless(intent: Intent) {
+        val extras = intent.extras
+        val streamUrl = extras?.getString(EXTRA_STREAM_URL)?.trim().orEmpty()
+        if (streamUrl.isBlank()) {
+            Log.w(TAG, "handleStartHeadless ignored: empty streamUrl")
+            ensureForeground()
+            handleStop()
+            return
+        }
+
+        currentTitle = extras?.getString(EXTRA_TITLE)?.takeIf { it.isNotBlank() } ?: "Simba Player"
+        currentArtist = extras?.getString(EXTRA_ARTIST) ?: ""
+        currentAlbum = extras?.getString(EXTRA_ALBUM) ?: ""
+        setArtworkPath(extras?.getString(EXTRA_ARTWORK_PATH) ?: "")
+        val startPositionMs = (extras?.getLong(EXTRA_START_POSITION_MS, 0L) ?: 0L).coerceAtLeast(0L)
+        currentPosition = startPositionMs
+        currentDuration = (extras?.getLong(EXTRA_DURATION_MS, 0L) ?: 0L).coerceAtLeast(0L)
+        val headersJson = extras?.getString(EXTRA_HEADERS_JSON) ?: ""
+
+        isCurrentlyPlaying = true
+        isRunning = true
+        applyMetadata(currentTitle, currentArtist, currentAlbum, currentArtworkPath, streamUrl, "")
+        // Always call startForeground() synchronously to satisfy Android 12+ FGS rules.
+        ensureForeground()
+        PlaybackPowerAndFocusManager.requestPlaybackFocus(this)
+        publishPlaybackState(
+            playing = true,
+            positionMsOverride = currentPosition,
+            durationMsOverride = currentDuration,
+        )
+
+        engineExecutor.execute {
+            val handle = MpvEngineBootstrap.ensureInitialized(applicationContext)
+            if (handle == 0L) {
+                Log.e(TAG, "handleStartHeadless failed: could not initialize libmpv")
+                tickerHandler.post { handleStop() }
+                return@execute
+            }
+            try {
+                // Pure audio mode: skip video track decode overhead in headless service.
+                MPVLib.nativeSetProperty(handle, "vid", "no")
+                val headerOpts = MpvFileOptions.buildLoadFileOptions(
+                    MpvFileOptions.parseHeaders(headersJson),
+                )
+                val optionParts = mutableListOf<String>()
+                if (!headerOpts.isNullOrBlank()) {
+                    optionParts.add(headerOpts)
+                }
+                if (startPositionMs >= 1000L) {
+                    val startSec = String.format(java.util.Locale.US, "%.2f", startPositionMs / 1000.0)
+                    optionParts.add("start=$startSec")
+                }
+                if (optionParts.isNotEmpty()) {
+                    MPVLib.nativeLoadFileWithOptions(handle, streamUrl, optionParts.joinToString(","))
+                } else {
+                    MPVLib.nativeLoadFile(handle, streamUrl)
+                }
+                MPVLib.nativePlay(handle)
+                tickerHandler.post {
+                    if (isRunning) startTicker()
+                }
+                Log.i(TAG, "Headless audio playback started: title='$currentTitle' startMs=$startPositionMs")
+            } catch (e: Exception) {
+                Log.e(TAG, "handleStartHeadless playback error: ${e.message}", e)
+                tickerHandler.post { handleStop() }
+            }
+        }
+    }
 
     private fun handleStart(intent: Intent?) {
         val extras = intent?.extras

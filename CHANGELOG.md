@@ -1,5 +1,13 @@
 
 
+## [3.7.3] - 2027-01-01
+
+### Added
+
+- **Headless Cold-Start Audio Playback (`MpvEngineBootstrap` + `MediaPlaybackService.startHeadlessAudio`):**
+  - Extracted thread-safe process-wide engine bootstrap (`MpvEngineBootstrap.ensureInitialized`) shared between `MpvBridgeModule` and `MediaPlaybackService`, eliminating duplicate CA-bundle and hardware-metrics initialization.
+  - Added `MediaPlaybackService.ACTION_START_HEADLESS` and `MediaPlaybackService.startHeadlessAudio(...)` so Android Home Screen Widgets can start direct audio/podcast/radio/local playback headlessly in the background without launching any Activity UI, while seamlessly handing off the live `libmpv` handle if the user later opens the app.
+
 ## [3.7.2] - 2026-12-30
 
 ### Added

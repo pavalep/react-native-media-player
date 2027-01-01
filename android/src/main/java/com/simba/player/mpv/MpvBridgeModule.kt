@@ -2642,23 +2642,6 @@ class MpvBridgeModule(reactContext: ReactApplicationContext) :
 
     // ── Lifecycle ──────────────────────────────────────────────────────────
 
-    private fun prepareMpvCaBundle(): String {
-        val target = File(reactApplicationContext.filesDir, "mpv/cacert.pem")
-        return try {
-            if (!target.exists() || target.length() < 1024L) {
-                target.parentFile?.mkdirs()
-                reactApplicationContext.assets.open("mpv/cacert.pem").use { input ->
-                    target.outputStream().use { output -> input.copyTo(output) }
-                }
-            }
-            Log.i(TAG, "[PlaybackTrace][Bridge][tls] caFile=${target.absolutePath} bytes=${target.length()}")
-            target.absolutePath
-        } catch (error: Exception) {
-            Log.e(TAG, "[PlaybackTrace][Bridge][tls] failed to prepare CA bundle: ${error.message}", error)
-            ""
-        }
-    }
-
     @ReactMethod(isBlockingSynchronousMethod = true)
     @Override
     override fun initPlayer(): Boolean {
@@ -2667,45 +2650,7 @@ class MpvBridgeModule(reactContext: ReactApplicationContext) :
             Log.w(TAG, "[PlaybackTrace][Bridge][initPlayer] Already initialized ptr=$nativePtr")
             return true
         }
-        val caFilePath = prepareMpvCaBundle()
-        val am = reactApplicationContext.getSystemService(android.content.Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
-        val memInfo = android.app.ActivityManager.MemoryInfo()
-        val totalRamMb = try {
-            if (am != null) {
-                am.getMemoryInfo(memInfo)
-                memInfo.totalMem / (1024L * 1024L)
-            } else {
-                0L
-            }
-        } catch (_: Exception) {
-            0L
-        }
-        val isLowRam = try {
-            am?.isLowRamDevice == true
-        } catch (_: Exception) {
-            false
-        }
-        val glEsMajor = try {
-            val req = am?.deviceConfigurationInfo?.reqGlEsVersion ?: 0x30000
-            (req ushr 16).coerceAtLeast(2)
-        } catch (_: Exception) {
-            3
-        }
-        val cpuCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
-        val dm = reactApplicationContext.resources?.displayMetrics
-        val screenWidthPx = dm?.widthPixels ?: 0
-        val screenHeightPx = dm?.heightPixels ?: 0
-
-        nativePtr = MPVLib.nativeCreateWithHardwareInfo(
-            caFilePath,
-            totalRamMb,
-            cpuCores,
-            screenWidthPx,
-            screenHeightPx,
-            glEsMajor,
-            isLowRam,
-        )
-        Log.i(TAG, "[PlaybackTrace][Bridge][initPlayer] nativeCreateWithHardwareInfo returned ptr=$nativePtr ramMb=$totalRamMb cores=$cpuCores screen=${screenWidthPx}x${screenHeightPx} gles=$glEsMajor lowRam=$isLowRam")
+        nativePtr = MpvEngineBootstrap.ensureInitialized(reactApplicationContext)
         if (nativePtr == 0L) {
             Log.e(TAG, "Failed to create mpv instance")
             return false
